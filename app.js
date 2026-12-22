@@ -46,7 +46,8 @@ async function init(){
  P=await a.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:local('pose.task')},numPoses:8})
 }
 function reset(msg=''){
- crowd=[];lockedRows=lockSource=hoverTarget=null;autoPerson=0;speakerDrafts={};activeCount=spokenLang.value||speakerCount;spokenLang.disabled=false;spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;peaks=[0,0];
+ if(multiWorker&&readLips.disabled){multiWorker.terminate();multiWorker=null}
+ crowd=[];lockedRows=lockSource=hoverTarget=null;autoPerson=0;speakerDrafts={};activeCount=draftKey(speakerCount);useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;peaks=[0,0];
  tracksMotion=[[],[]];selectedPerson=0;correction=null;swap.textContent='Swap A/B from here';unlock.disabled=false;compareTab.disabled=false;stopVoice();altA.hidden=altB.hidden=true;lipFrames=[];wordsB.value='';trackA.textContent=trackB.textContent='';blockB.hidden=false;words.value='';voiceInfo.textContent='';lipnote.textContent='Visual estimates can contain incorrect or invented words.';readLips.disabled=false;player.inert=false;motionTab.disabled=lipTab.disabled=false;
  run++;vid.pause();if(clip){vid.removeAttribute('src');vid.load();URL.revokeObjectURL(clip)};clip=null;data=[];stage.classList.remove('playing');start.hidden=false;busy.hidden=player.hidden=review.hidden=vid.hidden=true;error.textContent=msg;pick.value='';syncLock();draw()
 }
@@ -189,7 +190,7 @@ swap.onclick=()=>{
  correction=correction===null?i:null
  swap.textContent=correction===null?'Swap A/B from here':'Undo swap at '+stamp(data[i].t)
  lipFrames=[]
- if(!spokenLang.value&&(words.value||wordsB.value))lipnote.textContent='Track labels changed. Rerun lip reading to update the speaker labels.'
+ if(!useAudio.checked&&(words.value||wordsB.value))lipnote.textContent='Track labels changed. Rerun lip reading to update the speaker labels.'
  calculate()
 }
 joint.onclick=()=>{vid.pause();vid.currentTime=data[jointPeak].t}
@@ -327,12 +328,72 @@ function outline(){
  }
  g.restore()
 }
+// Liplight's pinned browser runtime for MultiVSR (Prajwal, Hegde & Zisserman).
+const multiURL='https://cdn.jsdelivr.net/gh/AyaBochman/liplight@1e15070d87386b0090f2622043f0fa8bf6f44175/multi/worker.js'
+let multiWorker,serial=0
+function requestVisual(message,id){
+ return new Promise((resolve,reject)=>{
+  const w=multiWorker
+  function fail(reason){
+   w.terminate()
+   if(multiWorker===w)multiWorker=null
+   reject(Error(reason))
+  }
+  w.onerror=()=>fail('MultiVSR failed to start. Try desktop Chrome with a network connection.')
+  w.onmessage=({data})=>{
+   if(data.type==='progress'){
+    if(id===run)lipnote.textContent=data.step+' · '+Math.round(data.progress*100)+'%'
+   }else if(data.type==='error')fail(data.error)
+   else if(data.type==='ready'||data.type==='result')resolve(data.text||'')
+  }
+  w.postMessage(message,message.pixels?[message.pixels.buffer]:[])
+ })
+}
+async function visualPhrase(pixels,gaps,id){
+ let turns=0,open=false
+ const low=Math.min(...gaps),span=Math.max(...gaps)-low
+ if(span<.035)return ''
+ for(const gap of gaps){
+  if(gap>low+.42*span&&!open){turns++;open=true}
+  else if(gap<low+.27*span)open=false
+ }
+ if(!multiWorker){
+  const url=URL.createObjectURL(new Blob(['import '+JSON.stringify(multiURL)],{type:'text/javascript'}))
+  try{multiWorker=new Worker(url,{type:'module'})}finally{URL.revokeObjectURL(url)}
+  await requestVisual({type:'load'},id)
+ }
+ if(id!==run)return ''
+ lipnote.textContent='Reading '+spokenLang.selectedOptions[0].text+' lips locally…'
+ return requestVisual({type:'infer',id:++serial,utterance:serial,kind:'final',language:spokenLang.value,pixels,turns,speechSeconds:gaps.length/25,padding:0},id)
+}
+function colorFrame(face,track,ctx,i){
+ const w=vid.videoWidth,h=vid.videoHeight
+ let xs=face.map(p=>p.x*w),ys=face.map(p=>p.y*h)
+ const l=Math.min(...xs),r=Math.max(...xs),t=Math.min(...ys),b=Math.max(...ys)
+ let size=1.2*Math.max(r-l,b-t)
+ track.side=track.side ? .8*track.side+.2*size : size
+ const side=track.side
+ ctx.fillStyle='#707070';ctx.fillRect(0,0,96,96)
+ ctx.drawImage(vid,(l+r-side)/2,(t+b-side)/2,side,side,0,0,96,96)
+ const rgba=ctx.getImageData(0,0,96,96).data
+ for(let j=0,p=i*27648;j<rgba.length;j+=4){
+  track.input[p++]=rgba[j];track.input[p++]=rgba[j+1];track.input[p++]=rgba[j+2]
+ }
+}
+function sourceOptions(){
+ for(let opt of spokenLang.options)opt.hidden=opt.disabled=!useAudio.checked&&!['en','ru','fr'].includes(opt.value)
+ if(spokenLang.selectedOptions[0]?.disabled||!spokenLang.value)spokenLang.value='en'
+ speakerControls();draw()
+}
+useAudio.onchange=sourceOptions
+function draftKey(n){return useAudio.checked?'audio-'+spokenLang.value:spokenLang.value==='en'?n:spokenLang.value+n}
+
 let recognizer
 async function audioTranscript(){
  const id=run,t=vid.currentTime,lang=spokenLang.value
  if(duration-t<.5){lipnote.textContent='Move the playhead back at least half a second.';return}
  vid.pause();stopVoice()
- player.inert=spokenLang.disabled=readLips.disabled=motionTab.disabled=lipTab.disabled=compareTab.disabled=unlock.disabled=true
+ player.inert=useAudio.disabled=spokenLang.disabled=readLips.disabled=motionTab.disabled=lipTab.disabled=compareTab.disabled=unlock.disabled=true
  try{
   lipnote.textContent='Reading the audio track…'
   const bytes=await (await fetch(clip)).arrayBuffer()
@@ -362,14 +423,14 @@ async function audioTranscript(){
   trackA.textContent=stamp(t)+' – '+stamp(t+size/16000)
   lipnote.textContent=words.value?'Audio estimate. Check the words before sharing.':'No speech recognized. Try another section or language.'
  }catch(e){if(id===run)lipnote.textContent=e.message.slice(0,200)}
- finally{if(id===run)player.inert=spokenLang.disabled=readLips.disabled=motionTab.disabled=lipTab.disabled=compareTab.disabled=unlock.disabled=false}
+ finally{if(id===run)player.inert=useAudio.disabled=spokenLang.disabled=readLips.disabled=motionTab.disabled=lipTab.disabled=compareTab.disabled=unlock.disabled=false}
 }
 spokenLang.onchange=()=>{speakerControls();draw()}
 
 let speakerCount=1,activeCount=1,speakerDrafts={}
-function singleSpeaker(){return !!spokenLang.value||isLocked()||speakerCount===1}
+function singleSpeaker(){return useAudio.checked||isLocked()||speakerCount===1}
 function speakerControls(){
- let solo=singleSpeaker(),count=spokenLang.value||(solo?1:2)
+ let solo=singleSpeaker(),count=draftKey(solo?1:2)
  if(activeCount!==count){
    speakerDrafts[activeCount]={text:words.value,second:wordsB.value,a:trackA.textContent,b:trackB.textContent,note:lipnote.textContent}
    let draft=speakerDrafts[count]
@@ -379,15 +440,15 @@ function speakerControls(){
    altA.hidden=altB.hidden=true;lipFrames=[];stopVoice()
    activeCount=count
  }
- speakerOptions.hidden=!lipMode||!!spokenLang.value
- modelHint.textContent=spokenLang.value?'All voices share one transcript. Face locks apply only to lip reading. Whisper downloads once and runs locally.':'English · Noncommercial research only · First use downloads a 203 MB model from Hugging Face.'
+ speakerOptions.hidden=!lipMode||useAudio.checked
+ modelHint.textContent=useAudio.checked?'All voices share one transcript. Face locks apply only to lip reading. Whisper runs locally after download.':spokenLang.value!=='en'?'Silent video · MultiVSR via Liplight · About 1.2 GB on first use. Try short phrases on desktop.':'English · Noncommercial research only · First use downloads a 203 MB model from Hugging Face.'
  words.lang=spokenLang.value||'en'
  oneVoice.setAttribute('aria-pressed',String(solo))
  twoVoices.setAttribute('aria-pressed',String(!solo))
  speakerHelp.textContent=isLocked()?'Following the locked face. Two speakers releases the lock.':solo?'One transcript. Click a face to follow a specific person.':'Separate transcripts for two visible speakers. Start with both faces in view.'
- readLips.textContent=spokenLang.value?'Transcribe audio':isLocked()?'Read locked person’s lips':solo?'Read lips':'Read both speakers'
+ readLips.textContent=useAudio.checked?'Transcribe audio':isLocked()?'Read locked person’s lips':solo?'Read lips':'Read both speakers'
  blockB.hidden=solo
- document.querySelector('label[for="words"]').textContent=spokenLang.value?'Audio transcript':isLocked()?'Locked person':solo?'Transcript':'Speaker A'
+ document.querySelector('label[for="words"]').textContent=useAudio.checked?'Audio transcript':isLocked()?'Locked person':solo?'Transcript':'Speaker A'
  words.placeholder=solo?'Estimated speech will appear here':'Speaker A’s estimated words'
  speak.textContent=solo?'▶ Speak':'▶ Speak A'
  txt.textContent=solo?'Save transcript':'Save transcripts'
@@ -449,7 +510,7 @@ function lockFrom(q){
  scoreClip(lockedRows,step,true)
  peaks[2]=lockedRows.reduce((m,r,i)=>r.motion>lockedRows[m].motion?i:m,0)
  lipFrames=[];hoverTarget=null;overlay.checked=true
- if(!spokenLang.value&&(words.value||wordsB.value))lipnote.textContent='Selection changed. Read lips again to replace the previous transcript.'
+ if(!useAudio.checked&&(words.value||wordsB.value))lipnote.textContent='Selection changed. Read lips again to replace the previous transcript.'
  syncLock()
 }
 view.onclick=e=>{
@@ -466,7 +527,7 @@ view.onpointermove=e=>{
 view.onpointerleave=()=>{hoverTarget=null;if(vid.paused)draw()}
 unlock.onclick=()=>{
  lockedRows=lockSource=hoverTarget=null;tracksMotion.length=2;peaks.length=2;lipFrames=[]
- if(!spokenLang.value&&(words.value||wordsB.value))lipnote.textContent='Selection changed. Read lips again to update the transcript.'
+ if(!useAudio.checked&&(words.value||wordsB.value))lipnote.textContent='Selection changed. Read lips again to update the transcript.'
  syncLock()
 }
 function lockedLips(faces,at){
@@ -488,7 +549,7 @@ function mode(lip,compare=false){
  motionTab.setAttribute('aria-pressed',!lip&&!compare);lipTab.setAttribute('aria-pressed',lip)
  motionbox.hidden=lip||compare;lipbox.hidden=!lip
  document.querySelector('h1').textContent=lip?'Lip reading':'Video motion analysis'
- document.querySelector('section p').textContent=lip?'Read lips in English or select a spoken language to transcribe video audio.':'Click a face after scanning to follow one person through a group video.'
+ document.querySelector('section p').textContent=lip?'Read lips in English, Russian or French. Turn on Use audio for 46 spoken languages.':'Click a face after scanning to follow one person through a group video.'
  if(compare){document.querySelector('h1').textContent='Compare two people';document.querySelector('section p').textContent='Review both movement timelines together and jump to moments when both people move.'}
  syncLock();update();draw()
 }
@@ -506,7 +567,7 @@ function say(field,index){
  voiceInfo.textContent='Speaking with '+v.name;speechSynthesis.speak(u)
 }
 txt.onclick=()=>{
- let report=(singleSpeaker()?[words]:[words,wordsB]).map((el,k)=>el.value.trim()?(k?'Speaker B':document.querySelector('label[for="words"]').textContent)+(spokenLang.value?' — '+spokenLang.selectedOptions[0].text+' audio\n':' — visual estimate\n')+el.value.trim():'').filter(Boolean).join('\n\n')
+ let report=(singleSpeaker()?[words]:[words,wordsB]).map((el,k)=>el.value.trim()?(k?'Speaker B':document.querySelector('label[for="words"]').textContent)+(useAudio.checked?' — '+spokenLang.selectedOptions[0].text+' audio\n':' — visual estimate\n')+el.value.trim():'').filter(Boolean).join('\n\n')
  if(!report){voiceInfo.textContent='Transcribe or type text first.';return}
  let a=document.createElement('a');a.download='visual-transcript.txt';a.href=URL.createObjectURL(new Blob([report],{type:'text/plain;charset=utf-8'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
 }
@@ -704,17 +765,18 @@ function makeTracker(seed=[],start=0){
 
 
 readLips.onclick=async()=>{
- if(spokenLang.value)return audioTranscript()
+ if(useAudio.checked)return audioTranscript()
+ const multi=spokenLang.value!=='en',stride=multi?27648:7744
  let id=run,t=vid.currentTime,n=Math.min(500,Math.floor((duration-t)*25))
  if(n<13){lipnote.textContent='Move the playhead back to include at least half a second.';return}
  let seed=data[Math.min(data.length-1,Math.round(t/step))]?.pair
  let solo=singleSpeaker()
- let follow=solo?soloTracker(data[frameIndex()]?.f||seed?.find(Boolean),vid.videoWidth/vid.videoHeight):makeTracker(seed,t),tracks=Array.from({length:solo?1:2}).map(()=>({input:new Float32Array(n*7744),good:[],gaps:[]}))
- altA.hidden=altB.hidden=true;lipFrames=[];lipStart=t;speakerControls();spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=true;words.value=wordsB.value=trackA.textContent=trackB.textContent=''
+ let follow=solo?soloTracker(data[frameIndex()]?.f||seed?.find(Boolean),vid.videoWidth/vid.videoHeight):makeTracker(seed,t),tracks=Array.from({length:solo?1:2}).map(()=>({input:multi?new Uint8Array(n*stride):new Float32Array(n*stride),good:[],gaps:[]}))
+ altA.hidden=altB.hidden=true;lipFrames=[];lipStart=t;speakerControls();useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=true;words.value=wordsB.value=trackA.textContent=trackB.textContent=''
  vid.pause();stopVoice();player.inert=true;unlock.disabled=true;compareTab.disabled=motionTab.disabled=lipTab.disabled=readLips.disabled=true
  let c=document.createElement('canvas'),s=Math.min(1,800/Math.max(vid.videoWidth,vid.videoHeight))
  c.width=vid.videoWidth*s;c.height=vid.videoHeight*s
- let ctx=c.getContext('2d'),crop=document.createElement('canvas');crop.width=crop.height=88
+ let ctx=c.getContext('2d'),crop=document.createElement('canvas');crop.width=crop.height=multi?96:88
  let patch=crop.getContext('2d',{willReadFrequently:true})
  try{
  for(let i=0;i<n;i++){
@@ -731,11 +793,13 @@ readLips.onclick=async()=>{
  let transform=alignment(f,vid.videoWidth,vid.videoHeight,tracks[k],i)
  if(!transform)continue
  let {a,b,mx,my,dist}=transform
+ if(multi){colorFrame(f,tracks[k],patch,i)}else{
  patch.imageSmoothingQuality='high'
  patch.resetTransform();patch.clearRect(0,0,88,88);patch.setTransform(a,-b,b,a,44-a*mx-b*my,44+b*mx-a*my)
  patch.drawImage(vid,0,0)
  let rgb=patch.getImageData(0,0,88,88).data
  for(let p=0;p<7744;p++){let k=p*4;input[i*7744+p]=((.299*rgb[k]+.587*rgb[k+1]+.114*rgb[k+2])/255-.421)/.165}
+ }
  good.push(i);gaps.push(Math.hypot(x(13)-x(14),y(13)-y(14))/dist)
  }
  }
@@ -757,10 +821,22 @@ readLips.onclick=async()=>{
  while(j+1<ids.length&&ids[j+1]<=i)j++
  if(i!==ids[j]){
  let from=ids[j],to=ids[j+1],mix=(i-from)/(to-from)
- for(let p=0;p<7744;p++)input[i*7744+p]=(1-mix)*input[from*7744+p]+mix*input[to*7744+p]
+ for(let p=0;p<stride;p++)input[i*stride+p]=(1-mix)*input[from*stride+p]+mix*input[to*stride+p]
  }
  }
  lipnote.textContent=solo?'Reading lips locally…':'Reading speaker '+(k?'B':'A')+' locally…'
+ if(multi){
+  const chunks=Math.ceil(len/250)
+  for(let j=0;j<chunks;j++){
+   let start=first+Math.round(len*j/chunks),stop=first+Math.round(len*(j+1)/chunks)
+   const gaps=seg.gaps.filter((_,idx)=>ids[idx]>=start&&ids[idx]<stop)
+   if(gaps.length<15)continue
+   const phrase=await visualPhrase(input.slice(start*stride,stop*stride),gaps,id)
+   if(id!==run)return
+   if(phrase)lines.push(phrase)
+  }
+  continue
+ }
  let model=await (engine??=loadReader().catch(e=>{engine=null;throw e}))
  if(id!==run)return
  let result=await model.run({video:new ort.Tensor('float32',input.slice(first*7744,end*7744),[1,1,len,88,88])})
@@ -778,6 +854,6 @@ readLips.onclick=async()=>{
  }
  lipnote.textContent='Estimates · '+stamp(t)+' – '+stamp(t+n/25)+(solo?'. Check the estimated words.':'. Check the words and speaker labels.')
  }catch(e){if(id===run)lipnote.textContent=e.message.slice(0,220)}
- finally{if(id===run){vid.currentTime=t;player.inert=false;spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;unlock.disabled=false;compareTab.disabled=motionTab.disabled=lipTab.disabled=readLips.disabled=false}}
+ finally{if(id===run){vid.currentTime=t;player.inert=false;useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;unlock.disabled=false;compareTab.disabled=motionTab.disabled=lipTab.disabled=readLips.disabled=false}}
 }
 
