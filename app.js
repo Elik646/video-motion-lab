@@ -45,20 +45,53 @@ async function init(){
  F=await a.FaceLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:local('face.task')},numFaces:8})
  P=await a.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:local('pose.task')},numPoses:8})
 }
-function reset(msg=''){
+function reset(msg='',opening=false){
+ sourceVideo=null;loadingReader=false
  if(multiWorker&&readLips.disabled){multiWorker.terminate();multiWorker=null}
- crowd=[];lockedRows=lockSource=hoverTarget=null;autoPerson=0;speakerDrafts={};activeCount=draftKey(speakerCount);useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;peaks=[0,0];
+ crowd=[];lockedRows=lockSource=hoverTarget=null;autoPerson=0;speakerDrafts={};activeCount=draftKey(speakerCount);prepareButton.disabled=modelFiles.disabled=useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;peaks=[0,0];
  tracksMotion=[[],[]];selectedPerson=0;correction=null;swap.textContent='Swap A/B from here';unlock.disabled=false;compareTab.disabled=false;stopVoice();altA.hidden=altB.hidden=true;lipFrames=[];wordsB.value='';trackA.textContent=trackB.textContent='';blockB.hidden=false;words.value='';voiceInfo.textContent='';lipnote.textContent='Visual estimates can contain incorrect or invented words.';readLips.disabled=false;player.inert=false;motionTab.disabled=lipTab.disabled=false;
- run++;vid.pause();if(clip){vid.removeAttribute('src');vid.load();URL.revokeObjectURL(clip)};clip=null;data=[];stage.classList.remove('playing');start.hidden=false;busy.hidden=player.hidden=review.hidden=vid.hidden=true;error.textContent=msg;pick.value='';syncLock();draw()
+ run++;vid.pause();if(clip){vid.removeAttribute('src');vid.load();URL.revokeObjectURL(clip)};clip=null;data=[];stage.classList.remove('playing');start.hidden=false;busy.hidden=player.hidden=review.hidden=vid.hidden=true;error.textContent=msg;if(!opening)pick.value='';syncLock();draw()
 }
-pick.onchange=()=>openClip(pick.files[0])
+let sourceVideo
+function handleSelection(){
+ const file=pick.files?.[0]
+ if(!file||!start.hidden)return
+ openClip(file)
+}
+pick.oninput=pick.onchange=handleSelection
+window.addEventListener('pageshow',handleSelection)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)handleSelection()})
+async function stableVideo(file,id){
+ // Camera providers can return a temporary handle before the file is readable.
+ for(let retry=0;retry<4;retry++){
+  if(id!==run)return
+  try{
+   if(!file.size)throw Error()
+   if(file.size>96*1024*1024){
+    await file.slice(0,1024).arrayBuffer()
+    return file
+   }
+   const bytes=await file.arrayBuffer()
+   if(bytes.byteLength!==file.size)throw Error()
+   const header=String.fromCharCode(...new Uint8Array(bytes,0,Math.min(12,bytes.byteLength)))
+   const type=header.includes('ftyp')?'video/mp4':header.startsWith('\x1a\x45\xdf\xa3')?'video/webm':file.type
+   return new Blob([bytes],{type})
+  }catch{
+   info.textContent='Waiting for your camera or storage provider…'
+   await new Promise(resolve=>setTimeout(resolve,400*(retry+1)))
+   file=pick.files?.[0]||file
+  }
+ }
+ throw Error('The browser could not read this recording. Save it to your device and select it from Files.')
+}
 document.ondragover=e=>{e.preventDefault();drop.style.borderColor='#ff494f'}
 document.ondragleave=()=>drop.style.borderColor=''
 document.ondrop=e=>{e.preventDefault();drop.style.borderColor='';if(!start.hidden)openClip(e.dataTransfer.files[0])}
 const bad='Unable to decode video. Try an H.264 MP4 in Chrome or Edge.'
 function waitFor(event,action){return new Promise((ok,no)=>{
- let ctrl=new AbortController(),timer=setTimeout(()=>end(false),15000)
+ let ctrl=new AbortController(),timer=setTimeout(()=>end(false),event==='loadeddata'?60000:15000)
  function end(pass){clearTimeout(timer);ctrl.abort();pass?ok():no(Error(bad))}
+ if(event==='loadeddata'){let check=setInterval(()=>{if(vid.readyState>=2)end(true)},250);ctrl.signal.addEventListener('abort',()=>clearInterval(check))}
  for(let name of [event,'error'])vid.addEventListener(name,()=>end(name===event),{signal:ctrl.signal})
  action()
 })}
@@ -69,15 +102,19 @@ function measure(f,p){
 }
 async function openClip(file){
  if(!file)return
- reset();let id=run;start.hidden=true;busy.hidden=false;bar.removeAttribute('value');statusText.textContent='Preparing video';info.textContent='Loading local models…'
+ reset('',true);let id=run;start.hidden=true;busy.hidden=false;bar.removeAttribute('value');statusText.textContent='Preparing video';info.textContent=(file.name||'Camera video')+' · '+(file.size/1048576).toFixed(1)+' MB · Opening on this device…';busy.scrollIntoView({block:'nearest'})
  try{
- clip=URL.createObjectURL(file)
- await waitFor('loadeddata',()=>vid.src=clip)
+ const stable=await stableVideo(file,id);if(id!==run)return;sourceVideo=stable
+ clip=URL.createObjectURL(sourceVideo)
+ stage.classList.add('playing');vid.hidden=false
+ info.textContent='Opening the first frame…'
+ await waitFor('loadeddata',()=>{vid.src=clip;vid.load()})
  if(id!==run)return
  if(!isFinite(vid.duration))await waitFor('seeked',()=>vid.currentTime=1e9)
  if(id!==run)return
  duration=vid.duration;if(!isFinite(duration)||duration<=0||!vid.videoWidth)throw Error(bad)
  stage.classList.add('playing');vid.hidden=false
+ info.textContent='Video ready. Loading face and body tracking…'
  await (models??=init().catch(e=>{models=null;throw e}))
  if(id!==run)return
  data=tracksMotion[0];let tracker=makeTracker();let n=Math.min(900,Math.ceil(duration*6));step=duration/n;best=0
@@ -100,7 +137,7 @@ async function openClip(file){
  bar.value=(i+1)/n;info.textContent=(i+1)+' / '+n+' samples';draw()
  }
  calculate();busy.hidden=true;review.hidden=player.hidden=false;filename.textContent=file.name;seek.max=duration;vid.currentTime=0;update()
- }catch(e){if(id===run){console.error(e);reset(e.message===bad?bad:'Tracking failed. Try Chrome or Edge with graphics acceleration enabled. '+e.message.slice(0,100))}}
+ }catch(e){if(id===run){console.error(e);reset(!sourceVideo?e.message:e.message===bad?'Cannot decode this recording. Try an H.264 MP4 saved to Files.':'Video opened, but tracking could not start. Check the connection and reload. '+e.message.slice(0,100))}}
 }
 function scoreClip(rows,interval,manual=false){
  const radius=Math.max(1,Math.round(.6/interval))
@@ -330,17 +367,84 @@ function outline(){
 }
 // Liplight's pinned browser runtime for MultiVSR (Prajwal, Hegde & Zisserman).
 const multiURL='https://cdn.jsdelivr.net/gh/AyaBochman/liplight@1e15070d87386b0090f2622043f0fa8bf6f44175/multi/worker.js'
-// Give each verified byte range a distinct URL so simultaneous requests
-// do not queue behind a slow request for the same checkpoint.
 function rangeRequests(){
  const download=self.fetch.bind(self)
- self.fetch=(url,options)=>{
+ let localFiles=[],received=0
+ const receive=self.onmessage
+ self.onmessage=e=>{
+  if(e.data.type==='load')localFiles=e.data.files||[]
+  return receive(e)
+ }
+ const progress=(size,note)=>{
+  received+=size
+  self.postMessage({type:'bytes',received,note})
+ }
+ self.fetch=async(url,options)=>{
   const range=options?.headers?.Range
   if(!range||!String(url).startsWith('https://huggingface.co/dkmdkdkdk/dauys-multivsr-runtime/'))return download(url,options)
-  const target=new URL(url)
-  target.searchParams.set('part',range.slice(6).split('-')[0])
-  return download(target,{...options,signal:AbortSignal.any([options.signal,AbortSignal.timeout(45000)])})
+  const [start,end]=range.slice(6).split('-').map(Number)
+  const file=localFiles.find(f=>f.size===(String(url).includes('visual-runtime')?51884921:1145284118))
+  if(file)return new Response(file.slice(start,end+1),{status:206})
+  const bytes=new Uint8Array(end-start+1)
+  // Retry just a failed piece. Liplight verifies and caches each complete block.
+  for(let offset=start;offset<=end;offset+=2097152){
+   const last=Math.min(end,offset+2097151)
+   for(let attempt=0;;attempt++){
+    options.signal.throwIfAborted()
+    const target=new URL(url)
+    target.searchParams.set('slice',offset+'-'+last+'-'+Date.now())
+    try{
+     const response=await download(target,{...options,headers:{Range:'bytes='+offset+'-'+last},signal:AbortSignal.any([options.signal,AbortSignal.timeout(30000)])})
+     if(response.status!==206){await response.body?.cancel();throw Error('Missing range')}
+     const piece=new Uint8Array(await response.arrayBuffer())
+     if(piece.length!==last-offset+1)throw Error('Incomplete file')
+     bytes.set(piece,offset-start);progress(piece.length,'Downloaded')
+     break
+    }catch(e){
+     if(attempt>=2||options.signal.aborted)throw e
+     progress(0,'Retrying a connection')
+     await new Promise(resolve=>setTimeout(resolve,750*(attempt+1)))
+    }
+   }
+  }
+  return new Response(bytes,{status:206})
  }
+}
+let suppliedModels=[],loadingReader=false
+function visualStatus(text){
+ readerStatus.textContent=text
+ if(readLips.disabled&&!loadingReader)lipnote.textContent=text
+}
+async function prepareReader(id){
+ if(multiWorker)return
+ const url=URL.createObjectURL(new Blob(['import '+JSON.stringify(multiURL)+';('+rangeRequests.toString()+')()'],{type:'text/javascript'}))
+ try{multiWorker=new Worker(url,{type:'module'})}finally{URL.revokeObjectURL(url)}
+ readerProgress.hidden=false;readerProgress.value=0
+ visualStatus('Checking downloaded blocks…')
+ await requestVisual({type:'load',files:suppliedModels},id)
+ readerProgress.value=1;visualStatus('Ready for silent lip reading.')
+}
+async function setupReader(){
+ if(loadingReader||readLips.disabled)return
+ const id=run
+ loadingReader=true
+ prepareButton.disabled=modelFiles.disabled=readLips.disabled=useAudio.disabled=spokenLang.disabled=true
+ try{await prepareReader(id)}
+ catch(e){if(id===run)visualStatus(e.message)}
+ finally{
+  if(id===run)prepareButton.disabled=modelFiles.disabled=readLips.disabled=useAudio.disabled=spokenLang.disabled=false
+  loadingReader=false
+ }
+}
+prepareButton.onclick=setupReader
+modelFiles.onchange=()=>{
+ const files=Array.from(modelFiles.files)
+ if(![51884921,1145284118].every(n=>files.some(f=>f.size===n))){
+  readerStatus.textContent='Select both original .pth files together. Check that the downloads finished.'
+  return
+ }
+ suppliedModels=files.filter(f=>[51884921,1145284118].includes(f.size))
+ setupReader()
 }
 let multiWorker,serial=0
 function requestVisual(message,id){
@@ -349,12 +453,16 @@ function requestVisual(message,id){
   function fail(reason){
    w.terminate()
    if(multiWorker===w)multiWorker=null
+   if(message.type==='load')reason+=' Resume to reuse downloaded blocks, or select both files manually.'
+   if(id===run)readerStatus.textContent=reason
    reject(Error(reason))
   }
   w.onerror=()=>fail('MultiVSR failed to start. Try desktop Chrome with a network connection.')
   w.onmessage=({data})=>{
-   if(data.type==='progress'){
-    if(id===run)lipnote.textContent=data.step+' · '+Math.round(data.progress*100)+'%'
+   if(data.type==='bytes'){
+    if(id===run)visualStatus(data.note+' · '+Math.round(data.received/1e6)+' MB this session')
+   }else if(data.type==='progress'){
+    if(id===run){readerProgress.value=data.progress;visualStatus(data.step+' · '+Math.round(data.progress*100)+'%')}
    }else if(data.type==='error')fail(data.error)
    else if(data.type==='ready'||data.type==='result')resolve(data.text||'')
   }
@@ -369,11 +477,7 @@ async function visualPhrase(pixels,gaps,id){
   if(gap>low+.42*span&&!open){turns++;open=true}
   else if(gap<low+.27*span)open=false
  }
- if(!multiWorker){
-  const url=URL.createObjectURL(new Blob(['import '+JSON.stringify(multiURL)+';('+rangeRequests.toString()+')()'],{type:'text/javascript'}))
-  try{multiWorker=new Worker(url,{type:'module'})}finally{URL.revokeObjectURL(url)}
-  await requestVisual({type:'load'},id)
- }
+ await prepareReader(id)
  if(id!==run)return ''
  lipnote.textContent='Reading '+spokenLang.selectedOptions[0].text+' lips locally…'
  return requestVisual({type:'infer',id:++serial,utterance:serial,kind:'final',language:spokenLang.value,pixels,turns,speechSeconds:gaps.length/25,padding:0},id)
@@ -408,7 +512,7 @@ async function audioTranscript(){
  player.inert=useAudio.disabled=spokenLang.disabled=readLips.disabled=motionTab.disabled=lipTab.disabled=compareTab.disabled=unlock.disabled=true
  try{
   lipnote.textContent='Reading the audio track…'
-  const bytes=await (await fetch(clip)).arrayBuffer()
+  const bytes=await sourceVideo.arrayBuffer().catch(()=>{throw Error('Cannot read camera audio. Save the recording and reopen it from Files.')})
   const ctx=new OfflineAudioContext(1,1,16000)
   const decoded=await ctx.decodeAudioData(bytes).catch(()=>{throw Error('No readable audio. Try a video with AAC audio or use English lip reading.')})
   if(id!==run)return
@@ -452,6 +556,7 @@ function speakerControls(){
    altA.hidden=altB.hidden=true;lipFrames=[];stopVoice()
    activeCount=count
  }
+ readerSetup.hidden=useAudio.checked||spokenLang.value==='en'
  speakerOptions.hidden=!lipMode||useAudio.checked
  modelHint.textContent=useAudio.checked?'All voices share one transcript. Face locks apply only to lip reading. Whisper runs locally after download.':spokenLang.value!=='en'?'Silent video · MultiVSR via Liplight · About 1.2 GB on first use. Try short phrases on desktop.':'English · Noncommercial research only · First use downloads a 203 MB model from Hugging Face.'
  words.lang=spokenLang.value||'en'
@@ -784,7 +889,7 @@ readLips.onclick=async()=>{
  let seed=data[Math.min(data.length-1,Math.round(t/step))]?.pair
  let solo=singleSpeaker()
  let follow=solo?soloTracker(data[frameIndex()]?.f||seed?.find(Boolean),vid.videoWidth/vid.videoHeight):makeTracker(seed,t),tracks=Array.from({length:solo?1:2}).map(()=>({input:multi?new Uint8Array(n*stride):new Float32Array(n*stride),good:[],gaps:[]}))
- altA.hidden=altB.hidden=true;lipFrames=[];lipStart=t;speakerControls();useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=true;words.value=wordsB.value=trackA.textContent=trackB.textContent=''
+ altA.hidden=altB.hidden=true;lipFrames=[];lipStart=t;speakerControls();prepareButton.disabled=modelFiles.disabled=useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=true;words.value=wordsB.value=trackA.textContent=trackB.textContent=''
  vid.pause();stopVoice();player.inert=true;unlock.disabled=true;compareTab.disabled=motionTab.disabled=lipTab.disabled=readLips.disabled=true
  let c=document.createElement('canvas'),s=Math.min(1,800/Math.max(vid.videoWidth,vid.videoHeight))
  c.width=vid.videoWidth*s;c.height=vid.videoHeight*s
@@ -866,6 +971,6 @@ readLips.onclick=async()=>{
  }
  lipnote.textContent='Estimates · '+stamp(t)+' – '+stamp(t+n/25)+(solo?'. Check the estimated words.':'. Check the words and speaker labels.')
  }catch(e){if(id===run)lipnote.textContent=e.message.slice(0,220)}
- finally{if(id===run){vid.currentTime=t;player.inert=false;useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;unlock.disabled=false;compareTab.disabled=motionTab.disabled=lipTab.disabled=readLips.disabled=false}}
+ finally{if(id===run){vid.currentTime=t;player.inert=false;prepareButton.disabled=modelFiles.disabled=useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;unlock.disabled=false;compareTab.disabled=motionTab.disabled=lipTab.disabled=readLips.disabled=false}}
 }
 
