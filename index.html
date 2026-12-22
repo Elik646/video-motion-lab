@@ -1,0 +1,262 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Video Motion Lab tracks movement and estimates visible speech in your browser. Made with GPT 6.3 Astra for entertainment purposes only."><title>Trace — Video motion analysis</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a0b0d;color:#f6f6f6;font:15px Arial,sans-serif;--red:#ff494f;--line:#2c2d32}main,header{width:min(1160px,92%);margin:auto}header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}header{height:80px;border-bottom:1px solid var(--line)}b.logo{font:900 23px Arial;letter-spacing:3px;display:flex;align-items:center;gap:12px}svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.logo svg{color:var(--red);width:35px;height:35px}button{background:none;color:inherit;border:0;cursor:pointer;font:inherit;display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:10px;border-radius:8px}button:hover{background:#ffffff0c}small,.tag,time,output{font:12px Consolas,monospace;letter-spacing:1px;color:#a6a6af}.tag{color:var(--red);text-transform:uppercase}.dot:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#74dfb4;margin-right:9px;box-shadow:0 0 10px #74dfb455}header button{font-size:14px;color:#ddd;margin-left:12px}h1{font-size:clamp(32px,4vw,48px);letter-spacing:-.05em;margin:0 0 12px}p{color:#aaaab4;line-height:1.55;margin:0}section{margin:5vh 0 3.5vh}.layout{display:grid;grid-template-columns:1.65fr 1fr;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#131417}.stage{position:relative;background:radial-gradient(ellipse,#35111460,transparent 65%),linear-gradient(#ffffff07 1px,transparent 1px),linear-gradient(90deg,#ffffff07 1px,transparent 1px),#090a0d;background-size:auto,36px 36px,36px 36px,auto;min-height:clamp(410px,55vh,620px);display:grid;place-items:center;overflow:hidden}canvas,video{position:absolute;width:100%;height:100%;object-fit:contain;inset:0}.stage .row{position:absolute;left:22px;right:22px;top:21px;text-shadow:0 1px 5px black}.stage .row.bottom{bottom:21px;top:auto}.stage small{font-size:11px}.stage .tag{font-size:11px}.stage .tag:before{content:'● ';font-size:13px}aside{border-left:1px solid var(--line);padding:clamp(22px,3vw,44px);display:grid;align-content:center}h2{font-size:26px;letter-spacing:-.8px;margin:12px 0}#drop{text-align:center;border:1px dashed #505159;border-radius:12px;padding:32px 16px;background:#191a1e;margin:20px 0}#drop svg{width:36px;height:36px;color:#ff555b;margin-bottom:14px;stroke-width:1.45}#drop p{font-size:13px;margin-top:8px}.primary{background:#f44148;font-weight:bold;width:100%;padding:15px}.primary:hover{background:#ff595f}.privacy{display:flex;align-items:center;justify-content:center;gap:8px;font-size:13px;color:#aaaab4;margin-top:18px}.privacy svg{width:15px}footer{margin:20px 0 32px;color:#999aa4;font-size:13px;line-height:1.5;justify-content:start}footer svg{flex:none}dialog{background:#18191d;color:white;border:1px solid #444;border-radius:14px;padding:30px;width:min(92%,510px)}dialog::backdrop{background:#000b}dialog p{margin:15px 0}pre{white-space:pre-wrap;font-size:11px;max-height:180px;overflow:auto}#filename{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;max-width:280px}#metrics .row{border-bottom:1px solid var(--line);padding:14px 0}output{color:#ff6267;font-size:18px}aside>div{min-width:0}#review p,#busy p{font-size:14px;margin:16px 0}progress{width:100%;accent-color:var(--red)}#error{color:#ff7479;font-size:14px;margin-top:10px}#player{background:#151619;padding:15px 20px;border:1px solid var(--line);border-radius:12px;margin-top:12px}input{accent-color:var(--red)}#seek{flex:1;min-width:35px}#plot{position:static;height:64px;cursor:crosshair;margin-top:12px}#player label{font-size:13px}#review button{font-size:14px}#review{width:100%}#panel{min-width:0}#stage.playing{background:black}.playing .row{display:none}[hidden]{display:none!important}
+@media(max-width:760px){.layout{grid-template-columns:1fr}.stage{min-height:320px}aside{border:0;border-top:1px solid var(--line)}header small{display:none}header{height:64px}section{margin:26px 0 20px}.stage small{font-size:9px}#drop{padding:18px}#player .row{flex-wrap:wrap}#player{padding:10px}time{font-size:11px}.playing{min-height:42vh}}
+
+nav{display:flex;gap:8px;margin:18px 0 0}nav button{color:#aaa;border:1px solid #333;padding:10px 18px;font-size:14px}nav button[aria-pressed=true]{color:white;background:#402023;border-color:#bc393d}
+section{margin:24px 0}h1{font-size:36px}aside{padding:24px 30px}
+#meter{margin:14px 0;font-size:14px}#meter div.track{background:#39393f;height:7px;border-radius:4px;overflow:hidden;margin:9px 0}#fill{height:100%;background:#ff4149}#metrics .row{padding:9px 0}
+#lipbox p{font-size:13px;margin:10px 0}textarea{width:100%;margin:12px 0 3px;padding:12px;background:#0b0c0f;color:white;resize:vertical;border:1px solid #555;border-radius:8px;font:16px/1.5 Arial}
+button:disabled{opacity:.5;cursor:default}#lipnote{color:#ffc4c4}#lipbox .row{gap:2px;justify-content:start}#lipbox .row button{border:1px solid #444;margin-right:5px}
+#meter{border:1px solid #663035;background:#231417;border-radius:10px;padding:14px}#meter strong{font-size:16px}#meter .track{height:10px}#meter #fill{transition:width .18s linear;background:linear-gradient(90deg,#ff7957,#ff273f)}#meter small{letter-spacing:0;font:13px/1.35 Arial;color:#e8bcbe;display:block}#meter output{font-size:24px;font-weight:bold}#meter select{color:#fff;background:#291b1e;border:1px solid #804048;border-radius:5px;padding:5px;margin-bottom:12px}#meter option{background:#19191c}#speakers label{color:#ff7378;font-weight:bold}#blockB label{color:#45efce}#speakers small{display:block;letter-spacing:0;margin-top:3px}#speakers textarea{margin:5px 0 0;padding:7px;font-size:14px}#speakers button{padding:5px 0 9px}#speakers{margin-bottom:6px}#blockB{border-top:1px solid #39393f;padding-top:10px}#lipbox h2{margin-bottom:4px}nav{flex-wrap:wrap}.picker{display:flex;gap:8px}.picker button{flex:1;border:1px solid #444}#personA,td:nth-child(2),th:nth-child(2){color:#ff7378}#personB,td:nth-child(3),th:nth-child(3){color:#46dfc2}.picker button[aria-pressed=true]{border-color:currentColor;background:#ffffff0b}
+#review #trackState{margin:8px 0;font-size:13px}#swap{color:#d6d6de;text-decoration:underline;text-underline-offset:3px}table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}th,td{text-align:right;border-bottom:1px solid #343438;padding:12px 3px}th:first-child,td:first-child{text-align:left}#plotLabel{white-space:pre-line}#plot.dual{height:92px}#compareBox .primary{padding:12px}#review #summary{margin:10px 0}#review #meter{margin:9px 0}#review #metrics .row{padding:7px 0}
+@media(max-width:600px){nav button{padding:9px;font-size:13px}aside{padding:18px}}
+#lockStrip{margin:12px 0;padding:10px 12px;border:1px solid #6a5836;background:#292319;color:#fadd96;border-radius:8px;font:14px/1.4 Arial;display:flex;align-items:center;gap:6px}#unlock{border:1px solid #98784a;color:#fff4d8;flex:none}#view{touch-action:manipulation}.playing #view{cursor:crosshair}#lockStrip[hidden],.picker[hidden]{display:none!important}</style>
+<header><b class="logo"><svg viewBox="0 0 32 32" style="stroke-width:3"><path d="M2 14v4m6-9v14M14 3v26m6-21v16m6-12v8m5-5v2"/></svg>TRACE</b><div><small class="dot">ON DEVICE</small><button onclick="guide.showModal()"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3q-1 .5-1 2m0 3h.01"/></svg>How it works</button></div></header>
+<main><nav aria-label="Analysis mode"><button aria-pressed="true" id="motionTab" onclick="mode(false)">Motion analysis</button><button aria-pressed="false" id="lipTab" onclick="mode(true)">Lip reading</button><button id="compareTab" aria-pressed="false" onclick="mode(false,true)">Compare</button></nav><section><h1>Video motion analysis</h1><p>Click a face after scanning to follow one person through a group video.</p></section>
+<div class="layout"><div class="stage" id="stage"><video id="vid" playsinline hidden></video><canvas id="view"></canvas><div class="row"><span class="tag">Mesh preview</span><small>CAM / 01</small></div><div class="row bottom"><small>468 LANDMARKS</small><small>+ &nbsp; FACE</small></div></div>
+<aside id="panel"><div id="start"><span class="tag">01 &nbsp; / &nbsp; Import</span><h2>Upload a video</h2><p>Upload a group video, then click the person you want to follow.</p>
+<div id="drop"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M3 15v4q0 2 2 2h14q2 0 2-2v-4"/></svg><div>Drop your video here</div><p>MP4, WebM or MOV</p></div>
+<button class="primary" onclick="pick.click()">Choose video <svg viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button><input id="pick" type="file" accept="video/*,.mov" hidden><div class="privacy"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Your video stays on this device</div><p id="error" role="alert"></p></div>
+<div hidden id="busy"><span class="tag">02 / Scan</span><h2 id="statusText">Preparing video</h2><progress id="bar" max="1"></progress><p id="info" role="status"></p><button onclick="reset()">Cancel</button></div>
+<div hidden id="review"><span class="tag">03 / Review</span><small id="filename"></small><div id="lockStrip"><span id="lockHint" role="status">Click a face or upper torso to lock. Pause for face outlines.</span><button hidden id="unlock">Unlock</button></div><div id="motionbox"><h2>Movement details</h2><div class="picker"><button id="personA" aria-pressed="true" onclick="choose(0)">● Person A</button><button id="personB" aria-pressed="false" onclick="choose(1)">● Person B</button></div><p id="trackState" role="status"></p><div id="meter"><select id="styleChoice" aria-label="Meter mode" onchange="update()"><option value="show">Entertainment mode</option><option value="motion">Motion analysis</option></select><div class="row"><strong id="scoreName">Simulated lie meter</strong><output id="pct"></output></div><div class="track"><div id="fill"></div></div><small id="scoreNote">For entertainment only. This fictional score cannot measure the probability of lying.</small></div><div id="metrics"></div><p id="summary"></p><button class="primary" id="save">Export measurements ↓</button></div>
+<div id="compareBox" hidden><h2>Movement comparison</h2>
+<p id="compareHelp"></p><table><thead><tr><th>At playhead</th><th>● A</th><th>● B</th></tr></thead><tbody id="tableBody"></tbody></table>
+<p id="overlap"></p><button id="joint" class="primary">Jump to strongest shared movement ↗</button>
+<p>Movement is measured in video pixels per sample. Camera motion can affect both tracks.</p></div>
+<button id="swap">Swap A/B from here</button>
+<div id="lipbox" hidden><h2>Speaker transcripts</h2><p>English · Noncommercial research only · First use downloads a 203 MB model from Hugging Face.</p><p id="rangeText"></p><button id="readLips" class="primary">Read lips · up to 2 speakers</button>
+<p id="lipnote" role="status">Visual estimates can contain incorrect or invented words. Review before sharing.</p>
+<div id="speakers">
+<label for="words">Speaker A</label><small id="trackA"></small><textarea id="words" rows="2" placeholder="Speaker A’s estimated words"></textarea><details id="altA" hidden><summary style="cursor:pointer;color:#ecd3a2;font-size:13px">Compare another reading</summary><p style="white-space:pre-line"></p><button onclick="let p=this.previousElementSibling;[words.value,p.textContent]=[p.textContent,words.value]">Swap readings</button></details><button id="speak">▶ Speak A</button>
+<div id="blockB"><label for="wordsB">Speaker B</label><small id="trackB"></small><textarea id="wordsB" rows="2" placeholder="Speaker B’s estimated words"></textarea><details id="altB" hidden><summary style="cursor:pointer;color:#ecd3a2;font-size:13px">Compare another reading</summary><p style="white-space:pre-line"></p><button onclick="let p=this.previousElementSibling;[wordsB.value,p.textContent]=[p.textContent,wordsB.value]">Swap readings</button></details><button id="speakB">▶ Speak B</button></div></div>
+<div class="row"><button onclick="stopVoice()">Stop</button><button id="txt">Save transcripts</button></div><p id="voiceInfo"></p></div><button onclick="reset()">← New video</button></div></aside></div>
+<div id="player" hidden><div class="row"><button id="play">Play</button><input id="seek" aria-label="Video position" type="range" min="0" step=".001"><time id="clock"></time><label><input id="overlay" type="checkbox" checked> Overlay</label></div><canvas id="plot" aria-label="Face and shoulder motion over time"></canvas><div class="row"><small id="plotLabel">RELATIVE MOTION</small><button id="peak">Jump to peak ↗</button></div></div>
+<footer><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9h.01"/></svg><span>Made with GPT 6.3 Astra · For entertainment purposes only.<br>Facial and body movements cannot reliably establish whether someone is lying. Lip-reading estimates can be wrong.</span></footer></main>
+<dialog id="guide"><div class="row"><h2>How it works</h2><button onclick="guide.close()" aria-label="Close">✕</button></div><p>Use a steady, well-lit video. After scanning, pause on a clear frame and click any outlined face or its upper torso. TRACE checks up to eight faces per sample. Lock follows your selection backward and forward using location, size, movement and color. The lock applies to Motion analysis and Lip reading. Compare uses the automatic A/B tracks. If the person disappears or changes appearance, click again on a clear frame. The tracker can lose or confuse people. Choose a format your browser can play, ideally H.264 MP4.</p><p>MediaPipe samples up to 6 frames per second, spaced across the clip, with a maximum of 900 samples. Longer clips may miss brief movements. The overlay shows the nearest sample.</p><p>Face tilt and shoulder slope are angles from horizontal in the image. Eye opening is the average lid gap divided by eye width. Lip gap is divided by mouth width.</p><p>The simulated lie meter uses the average change in face tilt, eye and lip opening, and shoulder slope over nearby samples. It compares each change with the rest of the clip. A high score means more movement in this game. It provides no evidence of lying. Choose Motion analysis for the original peak meter.</p><p>The timeline shows the largest displacement of the nose or shoulder midpoint between adjacent samples, scaled to this clip. Camera movement and tracking errors can cause peaks. Missing measurements appear as dashes. These signals cannot establish intent or honesty.</p><p>Lip reading samples the next 20 seconds from the playhead at 25 fps. Use one or two front-facing English speakers in good light. Start with both visible. Labels follow position and may swap after crossings, cuts or long gaps. Each transcript covers visible speech independently. The first two faces are labeled A and B, initially left to right when both are present. The app matches visible shoulders to each face using head position. If the face is lost or the match is ambiguous, measurements may pause. Select a person for motion review or use Compare to see both. Swap A/B corrects the labels from the playhead onward. Movement measures the largest nose or shoulder-center displacement per sample in video pixels. Camera motion and perspective affect these readings. TRACE steadies the mouth image using both eyes, the nose and the mouth. The model uses no audio. When the alternate decoder suggests different words, use Compare another reading to review them. It uses English word pairs and can misread names. Neither reading is guaranteed. Use a local English system voice for playback.</p><details><summary>Software credits and license</summary><p>Google MediaPipe Tasks Vision, Face Landmarker, Pose Landmarker Lite and adapted canonical face geometry. Copyright The MediaPipe Authors.</p><p>Auto-AVSR by Ma et al. (2023), LRS3_V_WER19.1, int8 ONNX by eschmechel. Research and noncommercial use only. ONNX Runtime by Microsoft.</p><p>English word-pair weights adapted from Peter Norvig’s count_2w data (norvig.com/ngrams).</p><pre>MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+</pre><pre>
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+</pre></details></dialog>
+<script src="./pairs.js"></script><script src="./app.js"></script></body></html>
+
+
