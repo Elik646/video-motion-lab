@@ -4,7 +4,7 @@ const local=file=>new URL(file,document.baseURI).href
 const vision=import('./vision.mjs'),g=view.getContext('2d'),names=['Face tilt','Eye opening','Lip gap','Shoulder slope']
 let F,P,models,clip,run=0,data=[],duration=0,step=0,best=0,w,h,api
 vision.then(m=>{api=m;draw()})
-function size(c,ctx){let d=devicePixelRatio;c.width=c.clientWidth*d;c.height=c.clientHeight*d;ctx.setTransform(d,0,0,d,0,0);return [c.clientWidth,c.clientHeight]}
+function size(c,ctx){let d=Math.min(devicePixelRatio,2);c.width=c.clientWidth*d;c.height=c.clientHeight*d;ctx.setTransform(d,0,0,d,0,0);return [c.clientWidth,c.clientHeight]}
 new ResizeObserver(()=>{[w,h]=size(view,g);draw()}).observe(stage)
 function draw(){
  if(!api||!w)return
@@ -46,9 +46,9 @@ async function init(){
  P=await a.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:local('pose.task')},numPoses:8})
 }
 function reset(msg='',opening=false){
- sourceVideo=null;loadingReader=false
+ stopPhone?.();lowMemory.disabled=false;saveOriginal.removeAttribute("href");sourceVideo=null;loadingReader=false
  if(multiWorker&&readLips.disabled){multiWorker.terminate();multiWorker=null}
- crowd=[];lockedRows=lockSource=hoverTarget=null;autoPerson=0;speakerDrafts={};activeCount=draftKey(speakerCount);prepareButton.disabled=modelFiles.disabled=useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;peaks=[0,0];
+ crowd=[];lockedRows=lockSource=hoverTarget=null;autoPerson=0;speakerDrafts={};activeCount=draftKey(speakerCount);lowMemory.disabled=prepareButton.disabled=modelFiles.disabled=useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;peaks=[0,0];
  tracksMotion=[[],[]];selectedPerson=0;correction=null;swap.textContent='Swap A/B from here';unlock.disabled=false;compareTab.disabled=false;stopVoice();altA.hidden=altB.hidden=true;lipFrames=[];wordsB.value='';trackA.textContent=trackB.textContent='';blockB.hidden=false;words.value='';voiceInfo.textContent='';lipnote.textContent='Visual estimates can contain incorrect or invented words.';readLips.disabled=false;player.inert=false;motionTab.disabled=lipTab.disabled=false;
  run++;vid.pause();if(clip){vid.removeAttribute('src');vid.load();URL.revokeObjectURL(clip)};clip=null;data=[];stage.classList.remove('playing');start.hidden=false;busy.hidden=player.hidden=review.hidden=vid.hidden=true;error.textContent=msg;if(!opening)pick.value='';syncLock();draw()
 }
@@ -67,7 +67,7 @@ async function stableVideo(file,id){
   if(id!==run)return
   try{
    if(!file.size)throw Error()
-   if(file.size>96*1024*1024){
+   if(file.size>(lowMemory.checked?24:96)*1024*1024){
     await file.slice(0,1024).arrayBuffer()
     return file
    }
@@ -105,7 +105,7 @@ async function openClip(file){
  reset('',true);let id=run;start.hidden=true;busy.hidden=false;bar.removeAttribute('value');statusText.textContent='Preparing video';info.textContent=(file.name||'Camera video')+' · '+(file.size/1048576).toFixed(1)+' MB · Opening on this device…';busy.scrollIntoView({block:'nearest'})
  try{
  const stable=await stableVideo(file,id);if(id!==run)return;sourceVideo=stable
- clip=URL.createObjectURL(sourceVideo)
+ clip=URL.createObjectURL(sourceVideo);saveOriginal.href=clip;saveOriginal.download=file.name||"camera-video.mp4"
  stage.classList.add('playing');vid.hidden=false
  info.textContent='Opening the first frame…'
  await waitFor('loadeddata',()=>{vid.src=clip;vid.load()})
@@ -367,6 +367,167 @@ function outline(){
 }
 // Liplight's pinned browser runtime for MultiVSR (Prajwal, Hegde & Zisserman).
 const multiURL='https://cdn.jsdelivr.net/gh/AyaBochman/liplight@1e15070d87386b0090f2622043f0fa8bf6f44175/multi/worker.js'
+// Each phone stage owns a short-lived WASM heap. No inference session is
+// created while downloading. Cache keys match the pinned Liplight reader.
+function phoneRuntime(){
+ self.onmessage=async({data:job})=>{
+  const {base,phase,files}=job
+  const report=(step,progress)=>postMessage({type:'progress',step,progress})
+  const done=(value,transfer=[])=>postMessage({type:'done',value},transfer)
+  const asset=async name=>{
+   const r=await fetch(base+name)
+   if(!r.ok)throw Error('Reader files unavailable. Check your connection.')
+   return r
+  }
+  try{
+   const index=await (await asset('index.json')).json()
+   const block=8*1024*1024
+   let cache
+   try{cache=await caches.open('liplight-multivsr-v1')}catch{}
+   async function piece(file,i){
+    const hash=file.chunks[i],key=base+'blocks/'+hash
+    const start=i*block,end=Math.min(file.bytes,start+block)
+    const source=files.find(f=>f.size===file.bytes)
+    const valid=async bytes=>{
+     if(bytes.byteLength!==end-start)return false
+     const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
+     return Array.from(digest,x=>x.toString(16).padStart(2,'0')).join('')===hash
+    }
+    if(source){
+     const bytes=await source.slice(start,end).arrayBuffer()
+     if(!await valid(bytes))throw Error('Model file does not match. Download the two linked files again.')
+     return new Uint8Array(bytes)
+    }
+    if(!cache)throw Error('Browser storage unavailable. Use the two manual model files.')
+    const saved=await cache.match(key)
+    if(saved){
+     const bytes=await saved.arrayBuffer()
+     if(await valid(bytes))return new Uint8Array(bytes)
+     await cache.delete(key)
+    }
+    if(phase!=='download')throw Error('A model block is missing. Tap Prepare or resume model.')
+    for(let retry=0;retry<3;retry++){
+     let bytes
+     try{
+      const response=await fetch(file.url,{headers:{Range:'bytes='+start+'-'+(end-1)},signal:AbortSignal.timeout(150000),credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'})
+      bytes=await response.arrayBuffer()
+      if(!await valid(bytes))throw Error('Incomplete file')
+     }catch{
+      if(retry===2)throw Error('Download interrupted. Tap Prepare or resume model to continue.')
+      continue
+     }
+     try{await cache.put(key,new Response(bytes))}catch{throw Error('Not enough browser storage. Free space or use both manual files.')}
+     return new Uint8Array(bytes)
+    }
+   }
+   if(phase==='download'){
+    const total=index.visual.bytes+index.encode.bytes
+    let completed=0
+    for(const file of [index.visual,index.encode]){
+     for(let i=0;i<file.chunks.length;i++){
+      const bytes=await piece(file,i)
+      completed+=bytes.length
+      report('Verified '+Math.floor(completed/1e6)+' / '+Math.floor(total/1e6)+' MB',completed/total)
+     }
+    }
+    done(true);return
+   }
+   const name=phase==='visual'?'Finding speech movements':phase==='encode'?'Encoding lip movements':'Reading words'
+   const file=phase==='visual'?index.visual:index.encode
+   const plan=new Map()
+   let dest=0
+   for(let [start,length] of index[phase].ranges){
+    while(length>0){
+     const i=Math.floor(start/block),offset=start%block,count=Math.min(block-offset,length)
+     if(!plan.has(i))plan.set(i,[])
+     plan.get(i).push({dest,offset,count})
+     start+=count;dest+=count;length-=count
+    }
+   }
+   report(name,0)
+   let weights=new Uint8Array(dest),step=0
+   for(const [i,copies] of plan){
+    const bytes=await piece(file,i)
+    for(const {dest,offset,count} of copies)weights.set(bytes.subarray(offset,offset+count),dest)
+    report(name,.85*(++step)/plan.size)
+   }
+   const runtime='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/'
+   const ort=await import(runtime+'ort.wasm.min.mjs')
+   ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths=runtime;ort.env.wasm.proxy=false
+   const graph=new Uint8Array(await (await asset(phase+'.graph')).arrayBuffer())
+   const session=await ort.InferenceSession.create(graph,{executionProviders:['wasm'],enableCpuMemArena:false,enableMemPattern:false,graphOptimizationLevel:'basic',externalData:[{path:'weights',data:weights}]})
+   weights=null
+   report(name,.95)
+   const {MultiReader}=await import(base+'reader.js')
+   if(phase==='visual'){
+    const reader=new MultiReader(ort,{visual:session},null)
+    const feats=await reader.features(job.pixels,1,false)
+    const copy=feats.data.slice()
+    done(copy,[copy.buffer]);return
+   }
+   const n=job.feats.length/512
+   if(phase==='encode'){
+    // Store only the time windows required for the reader's agreement checks.
+    const windows={},transfer=[]
+    const variants=[[0,n],[0,n-3],[1,n-1]]
+    if(job.speechSeconds<=1.5)variants.push([0,n-1])
+    for(const [start,count] of variants){
+     const feats=new ort.Tensor('float32',job.feats.subarray(start*512,(start+count)*512),[count,512])
+     const {cross}=await session.run({feats})
+     const data=cross.data.slice()
+     windows[start+'-'+count]={data,dims:cross.dims}
+     transfer.push(data.buffer)
+     cross.dispose();feats.dispose()
+    }
+    done(windows,transfer);return
+   }
+   const {loadDecoder}=await import(base+'tokens.js')
+   const encode={run:({feats})=>{
+    const start=(feats.data.byteOffset-job.feats.byteOffset)/2048
+    const item=job.windows[start+'-'+feats.dims[0]]
+    return {cross:new ort.Tensor('float32',item.data,item.dims)}
+   }}
+   const reader=new MultiReader(ort,{encode,decode:session},await loadDecoder())
+   reader.features=async()=>new ort.Tensor('float32',job.feats,[n,512])
+   const result=await reader.infer({...job,kind:'final',pixels:new Uint8Array(n*27648)})
+   done(result)
+  }catch(e){postMessage({type:'failure',reason:e.message||'Unable to load model on this device.'})}
+ }
+}
+let phonePrepared=false,stopPhone
+function phoneJob(phase,id,extra={},transfer=[]){
+ return new Promise((resolve,reject)=>{
+  const code='('+phoneRuntime.toString()+')();('+rangeRequests.toString()+')()'
+  const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}))
+  let worker
+  try{worker=new Worker(url,{type:'module'})}finally{URL.revokeObjectURL(url)}
+  const finish=(reason,value)=>{
+   worker.terminate();stopPhone=null
+   if(reason){phonePrepared=false;earlyButton.disabled=false;earlyButton.textContent='Prepare or resume model';reject(Error(reason))}else resolve(value)
+  }
+  stopPhone=()=>finish('Stopped. Verified blocks are saved.')
+  worker.onerror=()=>finish('This device could not start the reader. Try a short recording or a desktop browser.')
+  worker.onmessage=({data})=>{
+   if(id!==run)return finish('Stopped.')
+   if(data.type==='failure')finish(data.reason)
+   if(data.type==='done')finish(null,data.value)
+   if(data.type==='progress'){
+    readerProgress.value=data.progress
+    visualStatus(data.step+' · '+Math.round(data.progress*100)+'%')
+   }
+   if(data.type==='bytes'&&data.note.startsWith('Retry'))visualStatus('Retrying download…')
+  }
+  worker.postMessage({type:'load',phase,base:new URL('.',multiURL).href,files:suppliedModels,...extra},transfer)
+ })
+}
+async function phonePhrase(pixels,turns,speechSeconds,id){
+ const feats=await phoneJob('visual',id,{pixels},[pixels.buffer])
+ const windows=await phoneJob('encode',id,{feats,speechSeconds})
+ const result=await phoneJob('decode',id,{feats,windows,turns,speechSeconds,language:spokenLang.value},[feats.buffer,...Object.values(windows).map(x=>x.data.buffer)])
+ readerProgress.value=1;visualStatus('Reading complete.')
+ return result
+}
+
 function rangeRequests(){
  const download=self.fetch.bind(self)
  let localFiles=[],received=0
@@ -411,11 +572,46 @@ function rangeRequests(){
  }
 }
 let suppliedModels=[],loadingReader=false
+lowMemory.checked=/Android|iPhone|iPod|iPad|Mobile/i.test(navigator.userAgent)||navigator.maxTouchPoints>1||matchMedia('(pointer:coarse)').matches
+phoneHelp.hidden=!lowMemory.checked
+earlySetup.hidden=!lowMemory.checked
+earlyButton.onclick=async()=>{
+ if(stopPhone){stopPhone();return}
+ if(phonePrepared)return
+ lowMemory.checked=true;phoneHelp.hidden=false
+ earlyButton.textContent='Pause download'
+ earlyProgress.hidden=false
+ const id=run
+ try{
+  await prepareReader(id)
+  earlyButton.disabled=true
+  earlyButton.textContent='Model verified'
+  earlyStatus.textContent='Ready. Choose a video or take a new one.'
+ }catch(e){if(id===run)earlyStatus.textContent=e.message}
+ finally{if(!phonePrepared)earlyButton.textContent='Resume model download'}
+}
+lowMemory.onchange=()=>{
+ earlySetup.hidden=!lowMemory.checked
+ phoneHelp.hidden=!lowMemory.checked
+ if(multiWorker){multiWorker.terminate();multiWorker=null}
+ readerStatus.textContent='Verified downloads can be reused.'
+ readerProgress.hidden=true
+}
 function visualStatus(text){
  readerStatus.textContent=text
+ if(!start.hidden){earlyStatus.textContent=text;earlyProgress.value=readerProgress.value}
  if(readLips.disabled&&!loadingReader)lipnote.textContent=text
 }
 async function prepareReader(id){
+ if(lowMemory.checked){
+  if(phonePrepared)return
+  readerProgress.hidden=false;readerProgress.value=0
+  visualStatus('Checking saved blocks…')
+  await phoneJob('download',id)
+  phonePrepared=true
+  visualStatus('Model verified. Ready for lip reading.')
+  return
+ }
  if(multiWorker)return
  const url=URL.createObjectURL(new Blob(['import '+JSON.stringify(multiURL)+';('+rangeRequests.toString()+')()'],{type:'text/javascript'}))
  try{multiWorker=new Worker(url,{type:'module'})}finally{URL.revokeObjectURL(url)}
@@ -428,11 +624,11 @@ async function setupReader(){
  if(loadingReader||readLips.disabled)return
  const id=run
  loadingReader=true
- prepareButton.disabled=modelFiles.disabled=readLips.disabled=useAudio.disabled=spokenLang.disabled=true
+ lowMemory.disabled=prepareButton.disabled=modelFiles.disabled=readLips.disabled=useAudio.disabled=spokenLang.disabled=true
  try{await prepareReader(id)}
  catch(e){if(id===run)visualStatus(e.message)}
  finally{
-  if(id===run)prepareButton.disabled=modelFiles.disabled=readLips.disabled=useAudio.disabled=spokenLang.disabled=false
+  if(id===run)lowMemory.disabled=prepareButton.disabled=modelFiles.disabled=readLips.disabled=useAudio.disabled=spokenLang.disabled=false
   loadingReader=false
  }
 }
@@ -443,7 +639,7 @@ modelFiles.onchange=()=>{
   readerStatus.textContent='Select both original .pth files together. Check that the downloads finished.'
   return
  }
- suppliedModels=files.filter(f=>[51884921,1145284118].includes(f.size))
+ phonePrepared=false;suppliedModels=files.filter(f=>[51884921,1145284118].includes(f.size))
  setupReader()
 }
 let multiWorker,serial=0
@@ -479,6 +675,7 @@ async function visualPhrase(pixels,gaps,id){
  }
  await prepareReader(id)
  if(id!==run)return ''
+ if(lowMemory.checked)return phonePhrase(pixels,turns,gaps.length/25,id)
  lipnote.textContent='Reading '+spokenLang.selectedOptions[0].text+' lips locally…'
  return requestVisual({type:'infer',id:++serial,utterance:serial,kind:'final',language:spokenLang.value,pixels,turns,speechSeconds:gaps.length/25,padding:0},id)
 }
@@ -884,12 +1081,16 @@ function makeTracker(seed=[],start=0){
 readLips.onclick=async()=>{
  if(useAudio.checked)return audioTranscript()
  const multi=spokenLang.value!=='en',stride=multi?27648:7744
+ if(multi&&lowMemory.checked&&!phonePrepared){
+  await setupReader()
+  if(!phonePrepared)return
+ }
  let id=run,t=vid.currentTime,n=Math.min(500,Math.floor((duration-t)*25))
  if(n<13){lipnote.textContent='Move the playhead back to include at least half a second.';return}
  let seed=data[Math.min(data.length-1,Math.round(t/step))]?.pair
  let solo=singleSpeaker()
  let follow=solo?soloTracker(data[frameIndex()]?.f||seed?.find(Boolean),vid.videoWidth/vid.videoHeight):makeTracker(seed,t),tracks=Array.from({length:solo?1:2}).map(()=>({input:multi?new Uint8Array(n*stride):new Float32Array(n*stride),good:[],gaps:[]}))
- altA.hidden=altB.hidden=true;lipFrames=[];lipStart=t;speakerControls();prepareButton.disabled=modelFiles.disabled=useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=true;words.value=wordsB.value=trackA.textContent=trackB.textContent=''
+ altA.hidden=altB.hidden=true;lipFrames=[];lipStart=t;speakerControls();lowMemory.disabled=prepareButton.disabled=modelFiles.disabled=useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=true;words.value=wordsB.value=trackA.textContent=trackB.textContent=''
  vid.pause();stopVoice();player.inert=true;unlock.disabled=true;compareTab.disabled=motionTab.disabled=lipTab.disabled=readLips.disabled=true
  let c=document.createElement('canvas'),s=Math.min(1,800/Math.max(vid.videoWidth,vid.videoHeight))
  c.width=vid.videoWidth*s;c.height=vid.videoHeight*s
@@ -943,7 +1144,7 @@ readLips.onclick=async()=>{
  }
  lipnote.textContent=solo?'Reading lips locally…':'Reading speaker '+(k?'B':'A')+' locally…'
  if(multi){
-  const chunks=Math.ceil(len/250)
+  const chunks=Math.ceil(len/(lowMemory.checked?125:250))
   for(let j=0;j<chunks;j++){
    let start=first+Math.round(len*j/chunks),stop=first+Math.round(len*(j+1)/chunks)
    const gaps=seg.gaps.filter((_,idx)=>ids[idx]>=start&&ids[idx]<stop)
@@ -970,7 +1171,7 @@ readLips.onclick=async()=>{
  if(!lines.length)label.textContent+=good.length<n*.65?' · Try a brighter close-up':' · No clear speech recognized'
  }
  lipnote.textContent='Estimates · '+stamp(t)+' – '+stamp(t+n/25)+(solo?'. Check the estimated words.':'. Check the words and speaker labels.')
- }catch(e){if(id===run)lipnote.textContent=e.message.slice(0,220)}
- finally{if(id===run){vid.currentTime=t;player.inert=false;prepareButton.disabled=modelFiles.disabled=useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;unlock.disabled=false;compareTab.disabled=motionTab.disabled=lipTab.disabled=readLips.disabled=false}}
+ }catch(e){if(id===run){lipnote.textContent=e.message.slice(0,220);if(multi&&lowMemory.checked)readerStatus.textContent=lipnote.textContent}}
+ finally{if(id===run){vid.currentTime=t;player.inert=false;lowMemory.disabled=prepareButton.disabled=modelFiles.disabled=useAudio.disabled=spokenLang.disabled=oneVoice.disabled=twoVoices.disabled=false;unlock.disabled=false;compareTab.disabled=motionTab.disabled=lipTab.disabled=readLips.disabled=false}}
 }
 
