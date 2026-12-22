@@ -52,6 +52,67 @@ function reset(msg='',opening=false){
  tracksMotion=[[],[]];selectedPerson=0;correction=null;swap.textContent='Swap A/B from here';unlock.disabled=false;compareTab.disabled=false;stopVoice();altA.hidden=altB.hidden=true;lipFrames=[];wordsB.value='';trackA.textContent=trackB.textContent='';blockB.hidden=false;words.value='';voiceInfo.textContent='';lipnote.textContent='Visual estimates can contain incorrect or invented words.';readLips.disabled=false;player.inert=false;motionTab.disabled=lipTab.disabled=false;
  run++;vid.pause();if(clip){vid.removeAttribute('src');vid.load();URL.revokeObjectURL(clip)};clip=null;data=[];stage.classList.remove('playing');start.hidden=false;busy.hidden=player.hidden=review.hidden=vid.hidden=true;error.textContent=msg;if(!opening)pick.value='';syncLock();draw()
 }
+const cameraButton=document.getElementById('silentCamera')
+if(cameraButton&&navigator.mediaDevices?.getUserMedia&&window.MediaRecorder){
+ cameraButton.hidden=false
+ let stream,recorder,parts=[],timer,started,discard=false
+ const release=()=>{
+  clearInterval(timer)
+  stream?.getTracks().forEach(t=>t.stop())
+  stream=null
+  cameraPreview.srcObject=null
+  cameraPanel.hidden=true;cameraButton.disabled=false;pick.disabled=false;cameraButton.previousElementSibling.disabled=false
+  recordCamera.disabled=false;recordCamera.textContent='Start recording'
+ }
+ function finish(cancel){
+  discard=cancel
+  if(recorder?.state==='recording'){
+   recordCamera.disabled=true
+   recorder.stop()
+  }else if(!recorder)release()
+ }
+ cameraButton.onclick=async()=>{
+  cameraButton.disabled=true;pick.disabled=true;cameraButton.previousElementSibling.disabled=true;error.textContent=''
+  try{
+   stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:25,max:30}},audio:false})
+   if(start.hidden||document.hidden){release();return}
+   cameraPanel.hidden=false;cameraPreview.srcObject=stream
+   await cameraPreview.play()
+   cameraTime.textContent='Preview · No microphone · Up to 20 seconds'
+   cameraPanel.scrollIntoView({block:'nearest'})
+  }catch{release();error.textContent='Camera unavailable. Check camera permission or use Choose video.'}
+ }
+ cancelCamera.onclick=()=>finish(true)
+ document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)finish(false)})
+ window.addEventListener('pagehide',()=>{if(stream)finish(true)})
+ recordCamera.onclick=()=>{
+  if(recorder){finish(false);return}
+  try{
+   parts=[];discard=false
+   const mimeType=['video/webm;codecs=vp8','video/mp4','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))
+   recorder=new MediaRecorder(stream,{...(mimeType?{mimeType}:{}),videoBitsPerSecond:1500000})
+   recorder.ondataavailable=e=>{if(e.data.size)parts.push(e.data)}
+   recorder.onerror=()=>{discard=true;error.textContent='Recording interrupted. Use Choose video.';release()}
+   recorder.onstop=()=>{
+    const type=recorder.mimeType||parts[0]?.type||'video/webm'
+    recorder=null;release()
+    if(!discard&&parts.length&&!start.hidden){
+     const result=new File(parts,type.includes('mp4')?'recording.mp4':'recording.webm',{type})
+     parts=[];openClip(result)
+    }else parts=[]
+   }
+   recorder.start()
+   started=performance.now();recordCamera.textContent='Stop and use video'
+   cameraTime.textContent='Recording · 0 s'
+   timer=setInterval(()=>{
+    let seconds=(performance.now()-started)/1000
+    cameraTime.textContent='Recording · '+Math.floor(seconds)+' s'
+    if(seconds>=20)finish(false)
+   },250)
+  }catch{recorder=null;release();error.textContent='Cannot record in this browser. Use Choose video.'}
+ }
+}
+
 let sourceVideo
 function handleSelection(){
  const file=pick.files?.[0]
@@ -86,7 +147,7 @@ async function stableVideo(file,id){
 }
 document.ondragover=e=>{e.preventDefault();drop.style.borderColor='#ff494f'}
 document.ondragleave=()=>drop.style.borderColor=''
-document.ondrop=e=>{e.preventDefault();drop.style.borderColor='';if(!start.hidden)openClip(e.dataTransfer.files[0])}
+document.ondrop=e=>{e.preventDefault();drop.style.borderColor='';if(!start.hidden&&!cameraButton?.disabled)openClip(e.dataTransfer.files[0])}
 const bad='Unable to decode video. Try an H.264 MP4 in Chrome or Edge.'
 function waitFor(event,action){return new Promise((ok,no)=>{
  let ctrl=new AbortController(),timer=setTimeout(()=>end(false),event==='loadeddata'?60000:15000)
@@ -432,8 +493,177 @@ function phoneRuntime(){
     }
     done(true);return
    }
-   const name=phase==='visual'?'Finding speech movements':phase==='encode'?'Encoding lip movements':'Reading words'
    const file=phase==='visual'?index.visual:index.encode
+   // Phone transformer. Convert directly from cache blocks into symmetric
+   // signed bytes per output row. Keep norms, positional data and biases FP32.
+   if(phase==='encode'||phase==='decode'){
+    const enc=phase==='encode',ranges=index[phase].ranges
+    const title=enc?'Encoding movements':'Reading words'
+    report(title,0)
+    const {MultiReader}=await import(base+'reader.js')
+    const {loadDecoder}=await import(base+'tokens.js')
+    const D=768,F=n=>new Float32Array(n)
+    const T=class{constructor(type,data,dims){Object.assign(this,{type,data,dims})}dispose(){}}
+    // WASM SIMD signed byte x signed short dot products. The largest dot
+    // has 3072 terms, each bounded by 127 * 4095, within signed int32.
+    const binary=Uint8Array.from(atob('AGFzbQEAAAABBwFgA39/fwADAgEABQMBAAEHEAIGbWVtb3J5AgADZG90AAAKoAEBnQECAn8Ce0GAwAAhBANA/QwAAAAAAAAAAAAAAAAAAAAAIQZBACEDA0AgAP0ABAAhBSAGIAX9hwEgA/0ABAD9ugH9rgEhBiAGIAX9iAEgA/0ABBD9ugH9rgEhBiAAQRBqIQAgA0EgaiEDIAMgAUkNAAsgBCAG/RsAIAb9GwFqIAb9GwIgBv0bA2pqNgIAIARBBGohBCACQQFrIgINAAsL'),c=>c.charCodeAt(0))
+    const {memory,dot}=(await WebAssembly.instantiate(binary)).instance.exports
+    let used=262144
+    const params=ranges.map(([offset,size],i)=>{
+     const length=size/4
+     if(!i||length<=51865)return F(length)
+     const cols=enc&&i===1?512:length===3072*D&&(enc?(i-17)%16===0:(i-22)%22===0)?3072:D
+     const rows=length/cols,ptr=used
+     used+=length
+     return {cols,rows,ptr,scales:F(rows)}
+    })
+    memory.grow(Math.ceil(used/65536)-1)
+    const input=new Int16Array(memory.buffer,0,3072),sums=new Int32Array(memory.buffer,8192,51865)
+    const compressed=new Int8Array(memory.buffer)
+    let cached=-1,bytes
+    async function read(offset,out){
+     const u=new Uint8Array(out.buffer,out.byteOffset,out.byteLength)
+     for(let j=0;j<u.length;){
+      const k=Math.floor(offset/block)
+      if(cached!==k){bytes=await piece(file,k);cached=k}
+      const pos=offset%block,count=Math.min(u.length-j,bytes.length-pos)
+      if(count<=0)throw Error('Missing weight data')
+      u.set(bytes.subarray(pos,pos+count),j)
+      offset+=count;j+=count
+     }
+    }
+    const scratch=F(3072*64)
+    let loaded=0
+    for(const i of ranges.map((_,i)=>i).sort((a,b)=>ranges[a][0]-ranges[b][0])){
+     const [offset,size]=ranges[i],m=params[i]
+     if(!m.cols)await read(offset,m)
+     else for(let r=0;r<m.rows;r+=64){
+      const limit=Math.min(64,m.rows-r)
+      await read(offset+r*m.cols*4,scratch.subarray(0,limit*m.cols))
+      for(let j=0;j<limit;j++){
+       let max=0,from=j*m.cols,to=m.ptr+(r+j)*m.cols
+       for(let p=0;p<m.cols;p++)max=Math.max(max,Math.abs(scratch[from+p]))
+       const scale=m.scales[r+j]=(max||1)/127
+       for(let p=0;p<m.cols;p++)compressed[to+p]=Math.round(scratch[from+p]/scale)
+      }
+     }
+     loaded+=size
+     if(size>1000000)report(title,.75*loaded/index[phase].size)
+    }
+    bytes=null
+    function linear(x,i){
+     const {ptr,cols,rows,scales}=params[i],bias=params[i+1]
+     if(x.length!==cols||rows!==bias.length)throw Error('Unexpected matrix dimensions at '+i)
+     let max=0
+     for(let k=0;k<cols;k++)max=Math.max(max,Math.abs(x[k]))
+     const scale=(max||1)/4095
+     for(let k=0;k<cols;k++)input[k]=Math.round(x[k]/scale)
+     dot(ptr,cols*2,rows)
+     const y=F(rows)
+     for(let j=0;j<rows;j++)y[j]=bias[j]+scale*scales[j]*sums[j]
+     return y
+    }
+    function norm(x,i){
+     let sum=0,sq=0
+     const a=params[i],b=params[i+1],y=F(D)
+     for(let j=0;j<D;j++)sum+=x[j]
+     for(let j=0;j<D;j++){y[j]=x[j]-sum/D;sq+=y[j]*y[j]}
+     const den=Math.sqrt(sq/(D-1))+1e-6
+     for(let j=0;j<D;j++)y[j]=y[j]*a[j]/den+b[j]
+     return y
+    }
+    function add(x,y){for(let j=0;j<D;j++)x[j]+=y[j];return x}
+    function feed(x,i){
+     const z=linear(norm(x,i),i+2)
+     for(let j=0;j<z.length;j++)if(z[j]<0)z[j]=0
+     return add(x,linear(z,i+4))
+    }
+    function arrange(list,i){
+     const out=F(D*list.length)
+     for(let j=0;j<list.length;j++){
+      const row=linear(list[j],i)
+      for(let h=0;h<12;h++)out.set(row.subarray(h*64,h*64+64),(h*list.length+j)*64)
+     }
+     return out
+    }
+    function attend(q,kv,offset,n){
+     const out=F(D),scores=F(n)
+     for(let h=0;h<D;h+=64){
+      let max=-Infinity,sum=0
+      for(let t=0;t<n;t++){
+       let score=0,at=offset+h*n+t*64
+       for(let k=0;k<64;k++)score+=q[h+k]*kv[at+k]
+       scores[t]=score/8;max=Math.max(max,scores[t])
+      }
+      for(let t=0;t<n;t++)sum+=scores[t]=Math.exp(scores[t]-max)
+      for(let t=0;t<n;t++){
+       const at=offset+(D+h)*n+t*64,p=scores[t]/sum
+       for(let k=0;k<64;k++)out[h+k]+=p*kv[at+k]
+      }
+     }
+     return out
+    }
+    function encode(count,start){
+     const x=Array.from({length:count},(_,j)=>add(linear(job.feats.subarray((start+j)*512,(start+j+1)*512),1),params[0].subarray(j*D,(j+1)*D)))
+     for(let i=3;i<195;i+=16){
+      const z=x.map(row=>norm(row,i)),kv=F(2*count*D)
+      kv.set(arrange(z,i+4));kv.set(arrange(z,i+6),count*D)
+      for(let j=0;j<count;j++){
+       const context=attend(linear(z[j],i+2),kv,0,count)
+       feed(add(x[j],linear(context,i+8)),i+10)
+      }
+     }
+     const z=x.map(row=>norm(row,195)),data=F(count*D*24)
+     for(let k=0;k<24;k++)data.set(arrange(z,197+k*2),count*D*k)
+     return {data,dims:[24,12,count,64]}
+    }
+    const n=job.feats.length/512
+    if(enc){
+     const windows={},transfer=[],variants=[[0,n],[0,n-3],[1,n-1]]
+     if(job.speechSeconds<=1.5)variants.push([0,n-1])
+     for(const [start,count] of variants){
+      const item=encode(count,start)
+      windows[start+'-'+count]=item;transfer.push(item.data.buffer)
+      report(title,.75+.25*transfer.length/variants.length)
+     }
+     done(windows,transfer);return
+    }
+    const decode={run:({cross,token,past})=>{
+     const batch=token.data.length,t=past.dims[3],length=t+1,frames=cross.data.length/(24*D)
+     const next=F(batch*24*D*length),scores=F(batch*51865)
+     for(let b=0;b<batch;b++){
+      const id=token.data[b],x=F(D),emb=params[1]
+      for(let k=0;k<D;k++)x[k]=params[0][t*D+k]+compressed[emb.ptr+id*D+k]*emb.scales[id]*Math.sqrt(D)
+      for(let layer=0;layer<12;layer++){
+       const i=2+layer*22,z=norm(x,i),baseRow=(b*24+2*layer)*D
+       for(let v=0;v<2;v++){
+        const row=linear(z,i+4+2*v)
+        for(let h=0;h<D;h+=64){
+         const at=baseRow+D*v+h
+         if(t)next.set(past.data.subarray(at*t,(at+64)*t),at*length)
+         next.set(row.subarray(h,h+64),at*length+t*64)
+        }
+       }
+       add(x,linear(attend(linear(z,i+2),next,baseRow*length,length),i+8))
+       add(x,linear(attend(linear(norm(x,i+10),i+12),cross.data,layer*2*D*frames,frames),i+14))
+       feed(x,i+16)
+      }
+      scores.set(linear(norm(x,266),268),b*51865)
+     }
+     return {logits:new T('float32',scores,[batch,51865]),present:new T('float32',next,[batch,24,12,length,64])}
+    }}
+    const cachedEncoder={run:({feats})=>{
+     const item=job.windows[((feats.data.byteOffset-job.feats.byteOffset)/2048)+'-'+feats.dims[0]]
+     return {cross:new T('float32',item.data,item.dims)}
+    }}
+    const reader=new MultiReader({Tensor:T},{decode,encode:cachedEncoder},await loadDecoder())
+    reader.features=async()=>new T('float32',job.feats,[n,512])
+    report(title,.85)
+    done(await reader.infer({...job,kind:'final',pixels:new Uint8Array(n*27648)}))
+    return
+   }
+   const name='Finding speech movements'
+   
    const plan=new Map()
    let dest=0
    for(let [start,length] of index[phase].ranges){
@@ -449,7 +679,7 @@ function phoneRuntime(){
    for(const [i,copies] of plan){
     const bytes=await piece(file,i)
     for(const {dest,offset,count} of copies)weights.set(bytes.subarray(offset,offset+count),dest)
-    report(name,.85*(++step)/plan.size)
+    report(name,.15*(++step)/plan.size)
    }
    const runtime='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/'
    const ort=await import(runtime+'ort.wasm.min.mjs')
@@ -457,40 +687,20 @@ function phoneRuntime(){
    const graph=new Uint8Array(await (await asset(phase+'.graph')).arrayBuffer())
    const session=await ort.InferenceSession.create(graph,{executionProviders:['wasm'],enableCpuMemArena:false,enableMemPattern:false,graphOptimizationLevel:'basic',externalData:[{path:'weights',data:weights}]})
    weights=null
-   report(name,.95)
-   const {MultiReader}=await import(base+'reader.js')
-   if(phase==='visual'){
-    const reader=new MultiReader(ort,{visual:session},null)
-    const feats=await reader.features(job.pixels,1,false)
-    const copy=feats.data.slice()
-    done(copy,[copy.buffer]);return
+   report(name,.2)
+   // Two context frames on each side preserve the temporal convolution.
+   const frame=96*96*3,total=job.pixels.length/frame,features=new Float32Array(total*512)
+   for(let j=0;j<total;j+=6){
+    const from=Math.max(0,j-2),stop=Math.min(total,j+6),to=Math.min(total,stop+2)
+    const rgb=new Float32Array((to-from)*frame)
+    for(let k=0;k<rgb.length;k++)rgb[k]=job.pixels[from*frame+k]/255
+    const frames=new ort.Tensor('float32',rgb,[to-from,96,96,3])
+    const {feats}=await session.run({frames})
+    features.set(feats.data.subarray((j-from)*512,(stop-from)*512),j*512)
+    frames.dispose();feats.dispose()
+    report('Finding speech movements',.2+.8*stop/total)
    }
-   const n=job.feats.length/512
-   if(phase==='encode'){
-    // Store only the time windows required for the reader's agreement checks.
-    const windows={},transfer=[]
-    const variants=[[0,n],[0,n-3],[1,n-1]]
-    if(job.speechSeconds<=1.5)variants.push([0,n-1])
-    for(const [start,count] of variants){
-     const feats=new ort.Tensor('float32',job.feats.subarray(start*512,(start+count)*512),[count,512])
-     const {cross}=await session.run({feats})
-     const data=cross.data.slice()
-     windows[start+'-'+count]={data,dims:cross.dims}
-     transfer.push(data.buffer)
-     cross.dispose();feats.dispose()
-    }
-    done(windows,transfer);return
-   }
-   const {loadDecoder}=await import(base+'tokens.js')
-   const encode={run:({feats})=>{
-    const start=(feats.data.byteOffset-job.feats.byteOffset)/2048
-    const item=job.windows[start+'-'+feats.dims[0]]
-    return {cross:new ort.Tensor('float32',item.data,item.dims)}
-   }}
-   const reader=new MultiReader(ort,{encode,decode:session},await loadDecoder())
-   reader.features=async()=>new ort.Tensor('float32',job.feats,[n,512])
-   const result=await reader.infer({...job,kind:'final',pixels:new Uint8Array(n*27648)})
-   done(result)
+   done(features,[features.buffer])
   }catch(e){postMessage({type:'failure',reason:e.message||'Unable to load model on this device.'})}
  }
 }
