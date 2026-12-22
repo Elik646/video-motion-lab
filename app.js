@@ -330,6 +330,18 @@ function outline(){
 }
 // Liplight's pinned browser runtime for MultiVSR (Prajwal, Hegde & Zisserman).
 const multiURL='https://cdn.jsdelivr.net/gh/AyaBochman/liplight@1e15070d87386b0090f2622043f0fa8bf6f44175/multi/worker.js'
+// Give each verified byte range a distinct URL so simultaneous requests
+// do not queue behind a slow request for the same checkpoint.
+function rangeRequests(){
+ const download=self.fetch.bind(self)
+ self.fetch=(url,options)=>{
+  const range=options?.headers?.Range
+  if(!range||!String(url).startsWith('https://huggingface.co/dkmdkdkdk/dauys-multivsr-runtime/'))return download(url,options)
+  const target=new URL(url)
+  target.searchParams.set('part',range.slice(6).split('-')[0])
+  return download(target,{...options,signal:AbortSignal.any([options.signal,AbortSignal.timeout(45000)])})
+ }
+}
 let multiWorker,serial=0
 function requestVisual(message,id){
  return new Promise((resolve,reject)=>{
@@ -358,7 +370,7 @@ async function visualPhrase(pixels,gaps,id){
   else if(gap<low+.27*span)open=false
  }
  if(!multiWorker){
-  const url=URL.createObjectURL(new Blob(['import '+JSON.stringify(multiURL)],{type:'text/javascript'}))
+  const url=URL.createObjectURL(new Blob(['import '+JSON.stringify(multiURL)+';('+rangeRequests.toString()+')()'],{type:'text/javascript'}))
   try{multiWorker=new Worker(url,{type:'module'})}finally{URL.revokeObjectURL(url)}
   await requestVisual({type:'load'},id)
  }
