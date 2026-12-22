@@ -55,7 +55,7 @@ function reset(msg='',opening=false){
 let sourceVideo
 function handleSelection(){
  const file=pick.files?.[0]
- if(!file||!start.hidden)return
+ if(!file||start.hidden)return
  openClip(file)
 }
 pick.oninput=pick.onchange=handleSelection
