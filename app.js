@@ -662,43 +662,176 @@ function phoneRuntime(){
     done(await reader.infer({...job,kind:'final',pixels:new Uint8Array(n*27648)}))
     return
    }
-   const name='Finding speech movements'
-   
-   const plan=new Map()
-   let dest=0
-   for(let [start,length] of index[phase].ranges){
-    while(length>0){
-     const i=Math.floor(start/block),offset=start%block,count=Math.min(block-offset,length)
-     if(!plan.has(i))plan.set(i,[])
-     plan.get(i).push({dest,offset,count})
-     start+=count;dest+=count;length-=count
+   // Phone-only MultiVSR visual extractor. The SIMD kernel multiplies
+   // four rows by sixteen columns per tile, in a fixed 8 MiB workspace.
+   report('Loading visual features',0)
+   const binary=Uint8Array.from(atob('AGFzbQEAAAABCgFgBn9/f39/fwADAgEABQYBAYABgAEHEQIGbWVtb3J5AgAEdGlsZQAACtEHAc4HAgR/FXsDQEEAIQggASEHA0AgACEGIAAgBGohCf0MAAAAAAAAAAAAAAAAAAAAACEP/QwAAAAAAAAAAAAAAAAAAAAAIRD9DAAAAAAAAAAAAAAAAAAAAAAhEf0MAAAAAAAAAAAAAAAAAAAAACES/QwAAAAAAAAAAAAAAAAAAAAAIRP9DAAAAAAAAAAAAAAAAAAAAAAhFP0MAAAAAAAAAAAAAAAAAAAAACEV/QwAAAAAAAAAAAAAAAAAAAAAIRb9DAAAAAAAAAAAAAAAAAAAAAAhF/0MAAAAAAAAAAAAAAAAAAAAACEY/QwAAAAAAAAAAAAAAAAAAAAAIRn9DAAAAAAAAAAAAAAAAAAAAAAhGv0MAAAAAAAAAAAAAAAAAAAAACEb/QwAAAAAAAAAAAAAAAAAAAAAIRz9DAAAAAAAAAAAAAAAAAAAAAAhHf0MAAAAAAAAAAAAAAAAAAAAACEeA0AgB/0ABAAhCyAH/QAEECEMIAf9AAQgIQ0gB/0ABDAhDiAG/QkCACEKIA8gCiAL/eYB/eQBIQ8gECAKIAz95gH95AEhECARIAogDf3mAf3kASERIBIgCiAO/eYB/eQBIRIgBkEBIARsav0JAgAhCiATIAogC/3mAf3kASETIBQgCiAM/eYB/eQBIRQgFSAKIA395gH95AEhFSAWIAogDv3mAf3kASEWIAZBAiAEbGr9CQIAIQogFyAKIAv95gH95AEhFyAYIAogDP3mAf3kASEYIBkgCiAN/eYB/eQBIRkgGiAKIA795gH95AEhGiAGQQMgBGxq/QkCACEKIBsgCiAL/eYB/eQBIRsgHCAKIAz95gH95AEhHCAdIAogDf3mAf3kASEdIB4gCiAO/eYB/eQBIR4gBkEEaiEGIAdBwABqIQcgBiAJSQ0ACyAIIAJqIA/9CwQAIAggAmogEP0LBBAgCCACaiAR/QsEICAIIAJqIBL9CwQwIAggAkEBIAVsamogE/0LBAAgCCACQQEgBWxqaiAU/QsEECAIIAJBASAFbGpqIBX9CwQgIAggAkEBIAVsamogFv0LBDAgCCACQQIgBWxqaiAX/QsEACAIIAJBAiAFbGpqIBj9CwQQIAggAkECIAVsamogGf0LBCAgCCACQQIgBWxqaiAa/QsEMCAIIAJBAyAFbGpqIBv9CwQAIAggAkEDIAVsamogHP0LBBAgCCACQQMgBWxqaiAd/QsEICAIIAJBAyAFbGpqIB79CwQwIAhBwABqIQggCCAFSQ0ACyAAQQQgBGxqIQAgAkEEIAVsaiECIANBBGsiAw0ACws='),c=>c.charCodeAt(0))
+   const {memory,tile}=(await WebAssembly.instantiate(binary)).instance.exports
+   const heap=new Float32Array(memory.buffer),F=n=>new Float32Array(n)
+   const weights=[],spec=index.visual.ranges
+   const matrices=new Map([[0,64],[6,128],[12,128],[20,256],[22,256],[63,512],[65,512]])
+   for(const base of [24,37,50,67,80,93]){
+    const width=base<67?256:512
+    for(const i of [2,3,4,5,9,11])matrices.set(base+i,i===9?4*width:width)
+   }
+   for(let b=0;b<file.chunks.length;b++){
+    const buffer=await piece(file,b),start=b*block
+    for(let i=0;i<spec.length;i++){
+     const [offset,length]=spec[i],lo=Math.max(offset,start),hi=Math.min(offset+length,start+buffer.length)
+     if(lo>=hi)continue
+     const dest=weights[i]??=F(length/4)
+     dest.set(new Float32Array(buffer.buffer,lo-start,(hi-lo)/4),(lo-offset)/4)
     }
    }
-   report(name,0)
-   let weights=new Uint8Array(dest),step=0
-   for(const [i,copies] of plan){
-    const bytes=await piece(file,i)
-    for(const {dest,offset,count} of copies)weights.set(bytes.subarray(offset,offset+count),dest)
-    report(name,.15*(++step)/plan.size)
+   for(const [id,n] of matrices){
+    const src=weights[id],packed=F(src.length),k=src.length/n
+    for(let y=0;y<n;y++)for(let x=0;x<k;x++){
+     let column=x
+     if(id===0)column=x%3*125+Math.floor(x/3)
+     if(id===6||id===12)column=(x%(k/9))*9+Math.floor(x/(k/9))
+     packed[(y>>4)*16*k+x*16+(y&15)]=src[y*k+column]
+    }
+    weights[id]=packed
    }
-   const runtime='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/'
-   const ort=await import(runtime+'ort.wasm.min.mjs')
-   ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths=runtime;ort.env.wasm.proxy=false
-   const graph=new Uint8Array(await (await asset(phase+'.graph')).arrayBuffer())
-   const session=await ort.InferenceSession.create(graph,{executionProviders:['wasm'],enableCpuMemArena:false,enableMemPattern:false,graphOptimizationLevel:'basic',externalData:[{path:'weights',data:weights}]})
-   weights=null
-   report(name,.2)
-   // Two context frames on each side preserve the temporal convolution.
-   const frame=96*96*3,total=job.pixels.length/frame,features=new Float32Array(total*512)
-   for(let j=0;j<total;j+=6){
-    const from=Math.max(0,j-2),stop=Math.min(total,j+6),to=Math.min(total,stop+2)
-    const rgb=new Float32Array((to-from)*frame)
-    for(let k=0;k<rgb.length;k++)rgb[k]=job.pixels[from*frame+k]/255
-    const frames=new ort.Tensor('float32',rgb,[to-from,96,96,3])
-    const {feats}=await session.run({frames})
-    features.set(feats.data.subarray((j-from)*512,(stop-from)*512),j*512)
-    frames.dispose();feats.dispose()
-    report('Finding speech movements',.2+.8*stop/total)
+   const pool=new Map()
+   function alloc(len){
+    const list=pool.get(len)
+    return list?.length?list.pop():F(len)
+   }
+   function free(...arrays){
+    for(const a of arrays){
+     if(!pool.has(a.length))pool.set(a.length,[])
+     pool.get(a.length).push(a)
+    }
+   }
+   function dense(x,id,rows,bias=true){
+    const w=weights[id],n=matrices.get(id),k=w.length/n,at=x.length+w.length
+    if(rows%4||k*rows!==x.length||at+n*rows>heap.length)throw Error('Unsupported frame dimensions')
+    heap.set(x);heap.set(w,x.length)
+    tile(0,x.byteLength,at*4,rows,k*4,n*4)
+    const out=alloc(rows*n)
+    out.set(heap.subarray(at,at+out.length))
+    if(bias){
+     const v=weights[id+1]
+     for(let r=0;r<out.length;r+=n)for(let j=0;j<n;j++)out[r+j]+=v[j]
+    }
+    return out
+   }
+   const stride=96*96*3,total=job.pixels.length/stride,features=F(total*512)
+   function conv(id,frame,x){
+    const channels=id===0?3:id===6?64:128,side=id===0?96:id===6?48:24
+    const skip=id===12?1:2,d=side/skip,span=id===0?5:3,pad=span>>1,n=matrices.get(id)
+    const input=alloc(d*d*weights[id].length/n)
+    let p=0
+    for(let y=0;y<side;y+=skip)for(let col=0;col<side;col+=skip){
+     for(let t=id===0?-2:0;t<=(id===0?2:0);t++){
+      for(let j=y-pad;j<=y+pad;j++)for(let i=col-pad;i<=col+pad;i++){
+       if(j<0||j>=side||i<0||i>=side||frame+t<0||frame+t>=total){
+        input.fill(0,p,p+channels);p+=channels;continue
+       }
+       const pos=(j*side+i)*channels
+       if(id===0){
+        const src=(frame+t)*stride+pos
+        for(let c=0;c<3;c++)input[p++]=job.pixels[src+c]/255
+       }else for(let c=0;c<channels;c++)input[p++]=x[pos+c]
+      }
+     }
+    }
+    const out=dense(input,id,d*d)
+    free(input)
+    for(let c=0;c<n;c++){
+     const scale=weights[id+2][c]/Math.sqrt(weights[id+5][c]+1e-5)
+     const bias=weights[id+3][c]-weights[id+4][c]*scale
+     for(let j=c;j<out.length;j+=n)out[j]=Math.max(0,out[j]*scale+bias+(id===12?x[j]:0))
+    }
+    if(x)free(x)
+    return out
+   }
+   function project(x,id,rows){
+    const z=dense(x,id,rows)
+    for(let i=0;i<z.length;i++)z[i]=Math.max(0,z[i])
+    const out=dense(z,id+2,rows)
+    free(x,z)
+    return out
+   }
+   function norm(x,id,d){
+    const out=alloc(x.length),a=weights[id],b=weights[id+1]
+    for(let i=0;i<x.length;i+=d){
+     let sum=0,sq=0
+     for(let k=0;k<d;k++)sum+=x[i+k]
+     const mean=sum/d
+     for(let k=0;k<d;k++)sq+=(x[i+k]-mean)**2
+     const scale=1/Math.sqrt(sq/d+1e-5)
+     for(let k=0;k<d;k++)out[i+k]=(x[i+k]-mean)*scale*a[k]+b[k]
+    }
+    return out
+   }
+   function soft(x,start,step,count,multiplier=1){
+    let max=-Infinity,sum=0
+    for(let i=0,p=start;i<count;i++,p+=step)max=Math.max(max,x[p])
+    for(let i=0,p=start;i<count;i++,p+=step)sum+=x[p]=Math.exp(x[p]-max)
+    for(let i=0,p=start;i<count;i++,p+=step)x[p]*=multiplier/sum
+   }
+   function layer(x,id,d){
+    const rows=x.length/d,h=d/8,z=norm(x,id,d)
+    const q=dense(z,id+2,rows,false),k=dense(z,id+3,rows,false),v=dense(z,id+4,rows,false)
+    free(z)
+    for(let pos=0;pos<x.length;pos+=h)soft(q,pos,1,h,1/Math.sqrt(h))
+    for(let j=0;j<d;j++)soft(k,j,d,rows)
+    const context=alloc(h*h),out=alloc(x.length)
+    out.fill(0)
+    for(let offset=0;offset<d;offset+=h){
+     context.fill(0)
+     for(let t=offset;t<x.length;t+=d)for(let a=0;a<h;a++){
+      const factor=k[t+a]
+      for(let b=0;b<h;b++)context[a*h+b]+=factor*v[t+b]
+     }
+     for(let t=offset;t<x.length;t+=d)for(let a=0;a<h;a++){
+      const factor=q[t+a]
+      for(let b=0;b<h;b++)out[t+b]+=factor*context[a*h+b]
+     }
+    }
+    free(q,k,v,context)
+    const mix=dense(out,id+5,rows)
+    for(let j=0;j<x.length;j++)x[j]+=mix[j]
+    free(mix,out)
+    const y=norm(x,id+7,d),ff=dense(y,id+9,rows)
+    free(y)
+    for(let j=0;j<ff.length;j++){
+     const a=ff[j]
+     ff[j]=a>5?a:a< -5?0:.5*a*(1+Math.tanh(.7978845608*(a+.044715*a*a*a)))
+    }
+    const residual=dense(ff,id+11,rows)
+    for(let j=0;j<x.length;j++)x[j]+=residual[j]
+    free(ff,residual)
+   }
+   for(let t=0;t<total;t++){
+    const image=conv(12,t,conv(6,t,conv(0,t)))
+    for(let r=0;r<576;r++)for(let c=0;c<64;c++){
+     image[r*128+c]+=weights[18][r%24*64+c]
+     image[r*128+64+c]+=weights[19][Math.floor(r/24)*64+c]
+    }
+    const a=project(image,20,576)
+    for(const id of [24,37,50])layer(a,id,256)
+    const patches=alloc(a.length)
+    for(let r=0;r<576;r++){
+     const y=Math.floor(r/24),x=r%24
+     const dst=((y>>1)*12+(x>>1))*4+(y%2)*2+x%2
+     patches.set(a.subarray(r*256,r*256+256),dst*256)
+    }
+    free(a)
+    const b=project(patches,63,144)
+    for(const id of [67,80,93])layer(b,id,512)
+    const score=alloc(144)
+    for(let r=0;r<144;r++){
+     let v=weights[107][0]
+     for(let j=0;j<512;j++)v+=b[r*512+j]*weights[106][j]
+     score[r]=v
+    }
+    soft(score,0,1,144)
+    for(let r=0;r<144;r++)for(let j=0;j<512;j++)features[t*512+j]+=score[r]*b[r*512+j]
+    free(score,b)
+    report('Finding speech movements',(t+1)/total)
    }
    done(features,[features.buffer])
   }catch(e){postMessage({type:'failure',reason:e.message||'Unable to load model on this device.'})}
